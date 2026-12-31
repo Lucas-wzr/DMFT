@@ -24,8 +24,9 @@ namespace DMFT
   {
     debug::codestamp("input_info::read");
 
-    // 步骤 1：仅为第 2 类参数设置固定默认值。
+    // 步骤 1：重置参数结构体并为第 2 类参数设置固定默认值。
     // 第 1 类无默认值，第 4 类待依赖确定后补齐，第 3 类在校验后计算。
+    params = input_parameters{};
     params.calculation = "scf";
     params.dft_solver = "aims";
     params.temperature = 300.0;
@@ -45,7 +46,7 @@ namespace DMFT
     params.delta_rho = 1.0e-3;
     params.mixing_step = 8;
     params.charge_mix_param = 0.05;
-    params.projector = "nao";
+    params.projector = "default";
     params.cwf_ep0 = -5.0;
     params.cwf_ep1 = 5.0;
     params.cwf_t = 0.01;
@@ -198,7 +199,20 @@ namespace DMFT
     text("comctqmc_evalsim", params.comctqmc_evalsim);
     text("comctqmc_launcher", params.comctqmc_launcher);
     integer("local_symmetry", params.local_symmetry);
-    string_option("projector", params.projector, {{"nao", "nao"}, {"default", "nao"}, {"cwf", "cwf"}});
+
+    bool projector_legacy_cwf = false;
+    if(supplied("projector", 1)) {
+      const std::string projector_name = strtolower(input_entries.at("projector")[0]);
+      if(projector_name == "default" || projector_name == "nao") {
+        params.projector = "default";
+      } else if(projector_name == "cwf") {
+        params.projector = "default";
+        projector_legacy_cwf = true;
+      } else {
+        fail("projector", "unsupported option '" + projector_name + "'");
+      }
+    }
+
     real("cwf_ep0", params.cwf_ep0);
     real("cwf_ep1", params.cwf_ep1);
     real("cwf_t", params.cwf_t);
@@ -222,6 +236,7 @@ namespace DMFT
     real("nf", params.nf);
 
     // 第 4 类：先读取用户覆盖值；未填写的项在步骤 3 自动补齐。
+    string_option("projection_weight", params.projection_weight, {{"none", "none"}, {"cwf", "cwf"}});
     integer("dmft_step_first", params.dmft_step_first);
     window("dos_window", params.dos_window);
 
@@ -236,12 +251,16 @@ namespace DMFT
       if(!recognized.count(entry.first)) fail(entry.first, "unsupported keyword");
 
     // 步骤 3：补齐第 4 类的自动默认值。只处理未显式输入的项，与文件行顺序无关。
+    if(!input_entries.count("projection_weight"))
+      params.projection_weight = projector_legacy_cwf ? "cwf" : "none";
     if(!input_entries.count("dos_window")) params.dos_window = params.projection_window;
     if(!input_entries.count("dmft_step_first")) params.dmft_step_first = params.max_dmft_step;
 
     // 步骤 4：检查第 1 类的必填条件，以及第 2、4 类的取值和组合约束。
     if(params.double_counting == "nominal" && !input_entries.count("nf"))
       fail("nf", "required when double_counting is nominal; specify the nominal occupation explicitly");
+    if(projector_legacy_cwf && input_entries.count("projection_weight") && params.projection_weight == "none")
+      fail("projection_weight", "conflicting projector and projection_weight settings");
     // 后端和求解器限制沿用原实现，不增加新的物理参数范围约束。
     #ifndef __FHIaims
       if(params.dft_solver == "aims") fail("dft_solver", "FHI-aims support is not compiled in");
@@ -254,8 +273,8 @@ namespace DMFT
     if(params.temperature <= 0.0) fail("temperature", "must be positive");
     if(params.dos_window[0] > params.projection_window[0] || params.dos_window[1] < params.projection_window[1])
       fail("dos_window", "must contain projection_window");
-    if(params.projector == "cwf" && (!(params.cwf_ep0 < params.cwf_ep1) || !(params.cwf_t > 0.0)))
-      fail("projector", "CWF requires cwf_ep0 < cwf_ep1 and cwf_t > 0 (eV)");
+    if(params.projection_weight == "cwf" && (!(params.cwf_ep0 < params.cwf_ep1) || !(params.cwf_t > 0.0)))
+      fail("projection_weight", "CWF requires cwf_ep0 < cwf_ep1 and cwf_t > 0 (eV)");
     if(!(params.projection_min_weight > 0.0 && params.projection_min_weight <= 1.0))
       fail("projection_min_weight", "must be in (0,1]");
     if(params.interaction_type != "density_density" &&
@@ -315,8 +334,9 @@ namespace DMFT
     GLV::ofs_running
       << "local_symmetry  " << params.local_symmetry << '\n'
       << "projector  " << params.projector << '\n'
+      << "projection_weight  " << params.projection_weight << '\n'
       << "projection_min_weight  " << params.projection_min_weight << '\n';
-    if(params.projector == "cwf") GLV::ofs_running
+    if(params.projection_weight == "cwf") GLV::ofs_running
       << "cwf_ep0  " << params.cwf_ep0 << " eV relative to E_F\n"
       << "cwf_ep1  " << params.cwf_ep1 << " eV relative to E_F\n"
       << "cwf_t  " << params.cwf_t << " eV\n";

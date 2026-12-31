@@ -112,13 +112,14 @@ namespace DFT_plus_DMFT
       //       this->pars.in, this->space);
 
       this->proj.evaluate_projector(
-            pars.in.get().projector,
+            pars.in.get().projection_weight == "cwf",
             pars.in.get().dft_solver,
             pars.bands, this->space, this->pars.atom,
             pars.in.get().cwf_ep0,
             pars.in.get().cwf_ep1,
             pars.in.get().cwf_t,
-            pars.in.get().projection_min_weight );
+            pars.in.get().projection_min_weight,
+            default_projection_space(this->pars.atom) );
 
       this->imp.evaluate_local_occupation( 
             this->pars.in, this->pars.bands, 
@@ -433,13 +434,14 @@ namespace DFT_plus_DMFT
     //       this->pars.in, this->space);
 
     this->proj.evaluate_projector(
-          pars.in.get().projector,
+          pars.in.get().projection_weight == "cwf",
           pars.in.get().dft_solver,
           pars.bands, this->space, this->pars.atom,
           pars.in.get().cwf_ep0,
           pars.in.get().cwf_ep1,
           pars.in.get().cwf_t,
-          pars.in.get().projection_min_weight );
+          pars.in.get().projection_min_weight,
+          default_projection_space(this->pars.atom) );
 
     this->imp.evaluate_local_occupation( 
           this->pars.in, this->pars.bands, 
@@ -569,13 +571,14 @@ namespace DFT_plus_DMFT
     //         this->pars.in, this->space);
 
     this->proj.evaluate_projector(
-          pars.in.get().projector,
+          pars.in.get().projection_weight == "cwf",
           pars.in.get().dft_solver,
           pars.bands, this->space, this->pars.atom,
           pars.in.get().cwf_ep0,
           pars.in.get().cwf_ep1,
           pars.in.get().cwf_t,
-          pars.in.get().projection_min_weight );
+          pars.in.get().projection_min_weight,
+          default_projection_space(this->pars.atom) );
 
     this->imp.evaluate_local_occupation( 
           this->pars.in, this->pars.bands, 

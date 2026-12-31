@@ -1,9 +1,6 @@
 #pragma once
 
-#include "../para/overlap_matrix.h"
-#include "../para/KS_eigenvectors.h"
 #include "../para/correlated_atoms.h"
-#include "../para/KS_bands.h"
 #include "Hilbert_space.h"
 #include "../matrix_types.h"
 
@@ -16,52 +13,58 @@
 #include "../para/KS_bands.h"
 namespace DFT_plus_DMFT
 {
-  class projector
-  {
-    public:
-    projector(): n_basis(0) {};
-    ~projector(){};
+    struct ProjectionSpace
+    {
+        std::vector<int> basis_indices;
+        std::vector<int> correlated_columns;
+    };
 
-    void evaluate_projector(
-        const std::string& projector_type,
-        const std::string& DFT_solver,
-        DFT_output::KS_bands& band,
-        DFT_plus_DMFT::Hilbert_space& space,
-        DFT_output::atoms_info& atom,
-        const double CWF_ep0,
-        const double CWF_ep1,
-        const double CWF_T,
-        const double projection_min_weight = 0.3);
+    void validate_projection_space(
+        const ProjectionSpace& projection_space,
+        const int n_corr,
+        const int n_basis,
+        const DFT_output::atoms_info& atom);
 
-    void evalute_projector_k(
-          DFT_output::overlap_matrix& ovlp,
-          DFT_output::KS_eigenvectors& wfc,
-          DFT_output::atoms_info& atom,
-          const int ik,
-          const int ik_count);
+    ProjectionSpace default_projection_space(const DFT_output::atoms_info& atom);
+
+    class projector
+    {
+        public:
+        projector(): n_basis(0) {};
+        ~projector(){};
+
+        void evaluate_projector(
+            const bool use_energy_weight,
+            const std::string& DFT_solver,
+            DFT_output::KS_bands& band,
+            DFT_plus_DMFT::Hilbert_space& space,
+            DFT_output::atoms_info& atom,
+            const double CWF_ep0,
+            const double CWF_ep1,
+            const double CWF_T,
+            const double projection_min_weight,
+            const ProjectionSpace& projection_space);
 
 
-    //===========================
-    //   interface
-    //===========================
-    const std::vector<std::vector<Matrix>>&
-          proj_access(const int ik) const {return projector_mat[ik];}
-    
-    std::vector<std::vector<std::vector<std::vector<std::complex<double>>>>>&
-          Hloc(){return TB_Hk;}
+        //===========================
+        //   interface
+        //===========================
+        const std::vector<std::vector<Matrix>>&
+            proj_access(const int ik) const {return projector_mat[ik];}
 
-    const int& nbasis(){return n_basis;} 
-    
-    private:
-    int n_basis;
+        std::vector<std::vector<std::vector<std::vector<std::complex<double>>>>>&
+            Hloc(){return TB_Hk;}
 
-    //projector_mat[ik][iatom][is]: nbands x m_tot
-    std::vector<std::vector<std::vector<Matrix>>> projector_mat;
-  
-    //unitary_trans[ik][iatom][is]: m_tot x m_tot
-    std::vector<std::vector<std::vector<Matrix>>> unitary_trans;
-    //Tight binding Haimiltonian:TB_Hk[ik][iatom][nspin][m_tot];
-    std::vector<std::vector<std::vector<std::vector<std::complex<double>>>>> TB_Hk;
-    
-  };
+        const int& nbasis(){return n_basis;}
+
+        private:
+        int n_basis;
+
+        // projector_mat[ik][iatom][is]: n_bands x n_corr_atom
+        std::vector<std::vector<std::vector<Matrix>>> projector_mat;
+
+        // TB_Hk[ik][iatom][is][m]: n_corr_atom local energies
+        std::vector<std::vector<std::vector<std::vector<std::complex<double>>>>> TB_Hk;
+
+    };
 }

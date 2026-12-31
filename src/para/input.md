@@ -32,7 +32,8 @@
 当前例子：
 
 - `temperature` 默认 `300 K`。
-- `projector` 默认 `nao`。
+- `projector` 默认 `default`（`nao` 与历史写法 `cwf` 为兼容别名）。
+- `projection_min_weight` 默认 `0.3`。
 - `mc_step` 默认 `5000000`。
 - `projection_window` 默认 `-5.0 5.0`。
 - `restart` 默认 `1 1 1 1`。
@@ -61,6 +62,7 @@
 
 当前例子：
 
+- `projection_weight` 未指定时，若使用了历史写法 `projector cwf` 则取 `cwf`，否则取 `none`；显式指定 `none` 时不可与 `projector cwf` 冲突。
 - `dos_window` 未指定时取 `projection_window`；显式指定后仍要求覆盖投影窗口。
 - `dmft_step_first` 未指定时取 `max_dmft_step`。
 
@@ -135,7 +137,7 @@
 
 别名不是新的取值类别。读取时将别名规范化为同一个内部选项，再检查重复和冲突，输出使用统一名称。
 
-当前例子：`projector=default` 是 `projector=nao` 的兼容写法；`hyf_dc_mode` 也接受部分选项别名。
+当前例子：`projector=nao` 是 `projector=default` 的兼容写法，历史写法 `projector=cwf` 等价于 `projector=default` 加默认 `projection_weight=cwf`；`hyf_dc_mode` 也接受部分选项别名。
 
 ### 废弃或未生效的历史参数
 
@@ -173,12 +175,12 @@
 
 1. 为第 2 类设置固定默认值。
 2. 一次读取文件，记录显式输入；先转换第 2 类，再读取第 1 类及第 4 类的显式值。第 3 类不接受独立输入。
-3. 补齐第 4 类 `dos_window`、`dmft_step_first` 的依赖默认值。
+3. 补齐第 4 类 `projection_weight`、`dos_window`、`dmft_step_first` 的依赖默认值。
 4. 检查第 1 类必填条件，以及第 2、4 类的取值和跨参数约束。
 5. 计算第 3 类 `beta`、`n_tau`、`n_omega` 和 `flag_restart`。
 6. 集中输出最终参数。
 
-第 4 阶段检查 `nf` 的条件必填规则：nominal 模式缺失 `nf` 时报错。新增了严格数值转换、重复和未知关键词检查，以及温度为正和网格整数溢出检查；除取消 nominal 模式下 `nf=1.0` 的默认值外，已有公式、选项映射、单位及其他默认值保持不变。日志数值精度改为 12 位有效数字，`projector=default` 在日志中统一显示为规范名 `nao`。
+第 4 阶段检查 `nf` 的条件必填规则：nominal 模式缺失 `nf` 时报错。新增了严格数值转换、重复和未知关键词检查，以及温度为正和网格整数溢出检查；除取消 nominal 模式下 `nf=1.0` 的默认值并将 `projection_min_weight` 默认值调整为 `0.3` 外，已有公式、选项映射、单位及其他默认值保持不变。日志数值精度改为 12 位有效数字，`projector` 在日志中统一显示为规范名 `default`，并同时输出 `projection_weight`（`none` 或 `cwf`）。
 
 相对 develop 新增的拒绝规则（此前被静默接受）：
 

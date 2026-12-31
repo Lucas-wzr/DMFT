@@ -2,39 +2,41 @@
 
 #include "overlap_matrix_aims.h"
 #include "overlap_matrix_abacus.h"
-#include "correlated_atoms.h"
 #include "../matrix_types.h"
 
 #include <complex>
 #include <string>
+#include <vector>
 
 namespace DFT_output
 {
-  class overlap_matrix
-  {
-    public:
-    overlap_matrix(){};
-    overlap_matrix(const std::string& DFT_solver, const std::string dir);
+    class overlap_matrix
+    {
+        public:
+        overlap_matrix(){};
+        overlap_matrix(const std::string& DFT_solver, const std::string dir);
 
-    ~overlap_matrix(){};
+        ~overlap_matrix(){};
 
-    aims::overlap_matrix ovlp_aims;
-    abacus::overlap_matrix ovlp_abacus;
+        aims::overlap_matrix ovlp_aims;
+        abacus::overlap_matrix ovlp_abacus;
 
-    void evaluate_ovlp_k(const int ik, atoms_info& at_info);
+        void evaluate_ovlp_k(const int ik, const std::vector<int>& basis_indices);
 
-    // Test
-    void out();
+        int basis_n() const;
 
-    // ========================
-    //     interface
-    //=========================
-    DFT_plus_DMFT::Matrix& overlap();
-    
-    DFT_plus_DMFT::Matrix& overlap_localorb();
+        // Test
+        void out();
 
-    private:
-    std::string dft_solver;
+        // ========================
+        //     interface
+        //=========================
+        DFT_plus_DMFT::Matrix& overlap();
 
-  };
+        DFT_plus_DMFT::Matrix& overlap_localorb();
+
+        private:
+        std::string dft_solver;
+
+    };
 }
