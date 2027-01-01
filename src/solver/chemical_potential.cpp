@@ -14,7 +14,7 @@
 #include <iomanip>
 #include <fstream>
 #include <string>
-#include <cstdlib>
+#include <algorithm>
 
 namespace DFT_plus_DMFT
 {
@@ -81,122 +81,254 @@ namespace DFT_plus_DMFT
       task_nks +=1;
     }
 
-    if(this->fik_wind.empty()){
-      this->fik_wind.resize(nspin);
-      for(int is=0; is<nspin; is++){
-        this->fik_wind[is].resize(task_nks);
-        for(int ik=0; ik<task_nks; ik++){
-          this->fik_wind[is][ik].resize(wbands[is], 0.0);
-        }
-      }
-    }
-    else{
-      for(auto& iter1 : this->fik_wind)
-        for(auto& iter2 : iter1)
-          for(auto& iter3 : iter2)
-            iter3 = 0.0;
-    }
-    /*
-    //==================================================
-    // Calculate the eigen values of the Hamiltonian 
-    // H_{ij}(\bfk,i\omega_{\infty}) = \epsilon_{i\bfk}\delta_{ij} + \bar{\Sigma}_{ij}(\mathbf{k},i\omega_{\infty})
-    //==================================================
-    if(this->epsilon_infty.empty()){
-      this->epsilon_infty.resize(nspin);
-      for(int is=0; is<nspin; is++){
-        this->epsilon_infty[is].resize(task_nks);
-        for(int ik_count=0; ik_count<task_nks; ik_count++)
-          this->epsilon_infty[is][ik_count].resize(wbands[is], 0.0);
+    this->fik_wind.resize(nspin);
+    for(int is=0; is<nspin; is++){
+      this->fik_wind[is].resize(task_nks);
+      for(int ik=0; ik<task_nks; ik++){
+        this->fik_wind[is][ik].assign(wbands[is], 0.0);
       }
     }
 
-    for(int is=0; is<nspin; is++)
-    {
-      std::vector<std::complex<double>> Hij(wbands[is]*wbands[is],zero);
-
-      int ik_count = 0;
-      for(int ik=0; ik<band.nk(); ik++){
-        if(ik%mpi_ntasks() != mpi_rank()) continue;  //k_points are divided acording to process id
-
-        sigma.evalute_lattice_sigma_infty(
-          0, magnetism, is, wbands, atom, 
-          proj.proj_access(ik_count), Hij);
-
-        const auto& epsilon = space.eigen_val()[is][ik];
-        
-        for(int iband=0; iband<wbands[is]; iband++)
-          Hij[iband*wbands[is]+iband] += epsilon[iband];
-
-        // lapack_int LAPACKE_zheev( int matrix_layout, char jobz, char uplo, 
-        // lapack_int n, lapack_complex_double* a, lapack_int lda, double* w );
- 
-        lapack_int info_zheev = LAPACKE_zheev(LAPACK_ROW_MAJOR, 'N', 'U', wbands[is], 
-                                              reinterpret_cast<MKL_Complex16*>(Hij.data()), 
-                                              wbands[is], &this->epsilon_infty[is][ik_count][0] );
-        if(info_zheev != 0){
-          std::cerr << "Failed to compute the eigenvalues of the H_ij(\\bfk,i\\omega_{\\infty})" << std::endl;
-          std::exit(EXIT_FAILURE);
-        }
-        ik_count++;
-      }//ik
-    }//is
-    */
-
     //==================================================
-    // Update chemical potential
+    // Update chemical potential (Eigen eigenvalue-precomputed Newton-bisection)
     //==================================================
     double max_U=0.0;
     for(int ineq=0; ineq<atom.inequ_atoms(); ineq++)
       max_U = max_U > atom.Uval(atom.ineq_iatom(ineq)) ? max_U : atom.Uval(atom.ineq_iatom(ineq));
 
-    bool converged = false;
-    double elw = window[0]-2.0*max_U, eup = window[1]+2.0*max_U;
-    double mid_n_elec;
+    const int n_tail_fit = 30;
+    const std::vector<double>& freq = sigma.sigma_imag.Matsubara_freq();
+    const int nomega_actual = static_cast<int>(freq.size());
 
-    const int n_tail_fit = 30;  
-    this->build_epsilon_infty_from_fitted_static(band, atom, proj, sigma, in, space, n_tail_fit);
-    const double mu_old = this->sigma_corrected_mu;
-    double mu_raw = 0.0;
-
-    for(int istep=0; istep<50; istep++) //50 may be a very safe value
-    {
-      this->sigma_corrected_mu = (elw + eup) / 2.0;
-      
-      mid_n_elec = this->evaluate_electrons_number_imag_fit(
-              band, space, sigma, atom, proj, beta, magnetism,
-              this->sigma_corrected_mu, n_tail_fit);
-
-      if((mid_n_elec - n_valence)>=-1.0e-3 &&  (mid_n_elec - n_valence)<= 1.0e-3)
-        converged = true;
-      else if((mid_n_elec - n_valence) < -1.0e-3)
-        elw = this->sigma_corrected_mu;
-      else
-        eup = this->sigma_corrected_mu;
-
-// std::cerr << "mu        " << std::setw(14) << std::fixed << std::setprecision(9) << this->sigma_corrected_mu << '\n';
-// std::cerr << "electrons " << std::setw(12) << std::fixed << std::setprecision(6) << mid_n_elec << '\n';
-// std::cerr << "step " << istep << '\n';
-
-      if(converged) break;
+    std::vector<double> weight = band.kweight();
+    if(nspin==1 && !band.soc()){
+      for(std::size_t ik=0; ik<weight.size(); ik++) weight[ik] *= 2.0;
     }
+
+    this->epsilon_infty.resize(nspin);
+    for(int is=0; is<nspin; is++){
+      this->epsilon_infty[is].resize(task_nks);
+      for(int ikc=0; ikc<task_nks; ikc++)
+        this->epsilon_infty[is][ikc] = Eigen::VectorXd::Zero(wbands[is]);
+    }
+
+    // Precompute mu-independent eigenvalues of H_infty(k) and H_eff(k, iw_n).
+    // By Tr[((iw_n + mu)I - H_eff)^{-1}] = sum_b (iw_n + mu - lambda_b)^{-1},
+    // N(mu) and dN/dmu are evaluated analytically in O(N_k * N_omega * N_b) scalar flops.
+    std::vector<std::vector<std::vector<std::complex<double>>>> eig_heff(nspin);
+    std::vector<std::vector<double>> local_kw(nspin);
+
+    for(int is=0; is<nspin; is++)
+    {
+      const int nb = wbands[is];
+      eig_heff[is].resize(task_nks);
+      local_kw[is].assign(task_nks, 0.0);
+
+      std::vector<Matrix> lattice_Sigma;
+      Matrix Sigma_stat;
+      Matrix Hij(nb, nb);
+      Eigen::SelfAdjointEigenSolver<Matrix> heev(nb);
+      Eigen::ComplexEigenSolver<Matrix> ces(nb);
+
+      int ik_count = 0;
+      for(int ik=0; ik<nks; ik++)
+      {
+        if(ik%mpi_ntasks() != mpi_rank()) continue;
+
+        local_kw[is][ik_count] = weight[ik];
+        eig_heff[is][ik_count].resize(static_cast<std::size_t>(nomega_actual) * static_cast<std::size_t>(nb));
+
+        sigma.evalute_lattice_sigma(
+            0, magnetism, is, wbands, atom,
+            proj.proj_access(ik_count),
+            lattice_Sigma);
+
+        sigma.fit_sigma_static_from_tail(
+            lattice_Sigma, freq, nb, n_tail_fit, Sigma_stat);
+
+        const auto& epsilon = space.eigen_val()[is][ik];
+
+        Hij = Sigma_stat;
+        for(int i=0; i<nb; i++) Hij(i, i) += epsilon[i];
+
+        const Matrix hermitian = 0.5 * (Hij + Hij.adjoint());
+        heev.compute(hermitian, Eigen::EigenvaluesOnly);
+        if(heev.info() != Eigen::Success){
+          std::cerr << "Failed to compute epsilon_infty from fitted Sigma_stat\n";
+          std::exit(EXIT_FAILURE);
+        }
+        this->epsilon_infty[is][ik_count] = heev.eigenvalues();
+
+        for(int iomega=0; iomega<nomega_actual; iomega++)
+        {
+          Hij = lattice_Sigma[iomega];
+          for(int i=0; i<nb; i++) Hij(i, i) += epsilon[i];
+
+          ces.compute(Hij, false);
+          if(ces.info() != Eigen::Success){
+            std::cerr << "Failed to compute eigenvalues of H_eff(k, iw_n) in chemical potential solver\n";
+            std::exit(EXIT_FAILURE);
+          }
+          const auto& ev = ces.eigenvalues();
+          std::complex<double>* dst = &eig_heff[is][ik_count][static_cast<std::size_t>(iomega) * static_cast<std::size_t>(nb)];
+          for(int b=0; b<nb; b++) dst[b] = ev[b];
+        }
+
+        ik_count++;
+      }
+    }
+
+    auto eval_nelec_and_deriv = [&](const double mu_trial, double& n_out, double& dn_dmu_out)
+    {
+      double local_n = 0.0;
+      double local_dn = 0.0;
+      const double two_over_beta = 2.0 / beta;
+
+      for(int is=0; is<nspin; is++)
+      {
+        const int nb = wbands[is];
+        for(int ikc=0; ikc<task_nks; ikc++)
+        {
+          const double kw = local_kw[is][ikc];
+          const double* eps_inf = this->epsilon_infty[is][ikc].data();
+          const std::complex<double>* e_all = eig_heff[is][ikc].data();
+
+          double k_n = 0.0;
+          double k_dn = 0.0;
+
+          for(int b=0; b<nb; b++)
+          {
+            const double x = beta * (eps_inf[b] - mu_trial);
+            double f_occ = 0.0;
+            if(x > 60.0) f_occ = 0.0;
+            else if(x < -60.0) f_occ = 1.0;
+            else f_occ = 1.0 / (1.0 + std::exp(x));
+            k_n += f_occ;
+            k_dn += beta * f_occ * (1.0 - f_occ);
+          }
+
+          double matsubara_diff = 0.0;
+          double matsubara_ddiff = 0.0;
+          for(int iomega=0; iomega<nomega_actual; iomega++)
+          {
+            const double wn = freq[iomega];
+            const double wn2 = wn * wn;
+            const std::complex<double>* eb = &e_all[static_cast<std::size_t>(iomega) * static_cast<std::size_t>(nb)];
+
+            for(int b=0; b<nb; b++)
+            {
+              const double a_dyn = mu_trial - eb[b].real();
+              const double b_dyn = wn - eb[b].imag();
+              const double b_dyn2 = b_dyn * b_dyn;
+              const double den_dyn = a_dyn * a_dyn + b_dyn2;
+
+              const double a_inf = mu_trial - eps_inf[b];
+              const double den_inf = a_inf * a_inf + wn2;
+
+              matsubara_diff += (a_dyn / den_dyn) - (a_inf / den_inf);
+              matsubara_ddiff += ((b_dyn2 - a_dyn * a_dyn) / (den_dyn * den_dyn))
+                               - ((wn2 - a_inf * a_inf) / (den_inf * den_inf));
+            }
+          }
+
+          k_n += two_over_beta * matsubara_diff;
+          k_dn += two_over_beta * matsubara_ddiff;
+
+          local_n += kw * k_n;
+          local_dn += kw * k_dn;
+        }
+      }
+
+      double local_pair[2] = {local_n, local_dn};
+      double global_pair[2] = {0.0, 0.0};
+      MPI_Allreduce(local_pair, global_pair, 2, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+      n_out = global_pair[0];
+      dn_dmu_out = global_pair[1];
+    };
+
+    double half_span = std::max(1.0, 2.0 * max_U);
+    double elw = window[0] - half_span;
+    double eup = window[1] + half_span;
+    double n_lw = 0.0, dn_lw = 0.0;
+    double n_up = 0.0, dn_up = 0.0;
+    eval_nelec_and_deriv(elw, n_lw, dn_lw);
+    eval_nelec_and_deriv(eup, n_up, dn_up);
+
+    for(int expand=0; expand<6 && (n_lw > static_cast<double>(n_valence) || n_up < static_cast<double>(n_valence)); expand++)
+    {
+      half_span *= 2.0;
+      if(n_lw > static_cast<double>(n_valence)){
+        elw = window[0] - half_span;
+        eval_nelec_and_deriv(elw, n_lw, dn_lw);
+      }
+      if(n_up < static_cast<double>(n_valence)){
+        eup = window[1] + half_span;
+        eval_nelec_and_deriv(eup, n_up, dn_up);
+      }
+    }
+
+    double mu_cur = 0.5 * (elw + eup);
+    double fast_n_elec = 0.0, fast_dn = 0.0;
+    const double mu_tol_ha = 1.0e-12;
+    const double n_exact_tol = 1.0e-12;
+
+    for(int istep=0; istep<80; istep++)
+    {
+      eval_nelec_and_deriv(mu_cur, fast_n_elec, fast_dn);
+      const double f_err = fast_n_elec - static_cast<double>(n_valence);
+
+      if(f_err < 0.0){
+        elw = mu_cur;
+      }else if(f_err > 0.0){
+        eup = mu_cur;
+      }else{
+        elw = mu_cur;
+        eup = mu_cur;
+        break;
+      }
+
+      if((eup - elw) <= mu_tol_ha || (std::abs(f_err) <= n_exact_tol && (eup - elw) <= 1.0e-9)){
+        mu_cur = 0.5 * (elw + eup);
+        break;
+      }
+
+      double mu_next = 0.5 * (elw + eup);
+      if(fast_dn > 1.0e-8)
+      {
+        const double mu_newton = mu_cur - f_err / fast_dn;
+        const double margin = 0.05 * (eup - elw);
+        if(mu_newton > elw + margin && mu_newton < eup - margin){
+          mu_next = mu_newton;
+        }
+      }
+      if(mu_next <= elw || mu_next >= eup){
+        mu_next = 0.5 * (elw + eup);
+      }
+      mu_cur = mu_next;
+    }
+
+    this->sigma_corrected_mu = mu_cur;
+
+    // Single matrix-inversion pass at converged mu to populate fik_wind for downstream density-matrix updates
+    const double mid_n_elec = this->evaluate_electrons_number_imag_fit(
+        band, space, sigma, atom, proj, beta, magnetism,
+        this->sigma_corrected_mu, n_tail_fit);
+
+    const bool converged = std::isfinite(this->sigma_corrected_mu) &&
+                           std::isfinite(mid_n_elec) &&
+                           (std::abs(mid_n_elec - static_cast<double>(n_valence)) <= 1.0e-3);
 
     if(!converged){
-      std::cerr << "Error in calculating chemical potential!!!" << std::endl;
+      std::cerr << "Error in calculating chemical potential!!! mid_n_elec=" << mid_n_elec
+                << " target=" << n_valence << std::endl;
       std::exit(EXIT_FAILURE);
-    }
-
-    mu_raw = this->sigma_corrected_mu;
-    if(!this->mu_initialized){
-      this->sigma_corrected_mu = mu_raw;   
-      this->mu_initialized = true;
-    }else{
-      const double alpha_mu = 0.2;   
-      this->sigma_corrected_mu =
-        (1.0 - alpha_mu)*mu_old + alpha_mu*mu_raw;
     }
 
     GLV::ofs_running << "Chemical potential: " << std::setw(15) << std::fixed << std::setprecision(9) 
                 << this->sigma_corrected_mu*GLC::Hartree_to_eV << " eV" << std::endl;
+    GLV::ofs_running << "Window electrons at mu: " << std::fixed << std::setprecision(10) << mid_n_elec
+                     << " (target " << n_valence << ", bracket " << std::scientific << std::setprecision(2)
+                     << (eup - elw)*GLC::Hartree_to_eV << " eV)" << std::defaultfloat << std::endl;
 
     return;
   }

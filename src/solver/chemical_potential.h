@@ -20,8 +20,7 @@ namespace DFT_plus_DMFT
     chemical_potential()
      : DFT_mu(0.0),
        sigma_corrected_mu(0.0),
-       local_ele_num(0.0),
-       mu_initialized(false)
+       local_ele_num(0.0)
     {}
 
     ~chemical_potential(){};
@@ -96,7 +95,6 @@ double evaluate_electrons_number_imag_fit(
     double DFT_mu;
     double sigma_corrected_mu;
     double local_ele_num;
-    bool mu_initialized;
 
     std::vector<std::vector<std::vector<double>>> fik_wind;       //fik_wind[is][ik][iband]
 
