@@ -82,7 +82,10 @@ namespace DMFT
     bool scf_condition(const int flag_axis,
                       DFT_output::KS_bands& band,
                       DFT_output::atoms_info& atom,
-                      DMFT::input_info& in);
+                      DMFT::input_info& in,
+                      const int char_step = 1,
+                      const int DMFT_step = 1,
+                      DMFT::coulomb_tensor* umat = nullptr);
 
     void update_self_energy(DFT_output::KS_bands& band,
                       DFT_output::atoms_info& atom,
@@ -144,6 +147,36 @@ namespace DMFT
     std::vector<std::vector<std::vector<DFT_plus_DMFT::Matrix>>> Green_fun_omega_save;
 
     std::vector<double> scf_delta;
+
+    struct ImpurityMixState
+    {
+      using SigmaBlock = std::vector<std::vector<DFT_plus_DMFT::Matrix>>;
+      bool initialized = false;
+      bool in_stage2 = false;
+      bool has_prev_res = false;
+      int last_char_step = 0;
+      int step_in_char = 0;
+      int n_stat = 0;
+      int consec_pos_rho = 0;
+      double W_eff = 0.0;
+      double r_var_ema = 0.0;
+      double var_w0_ema = 0.0;
+      double mc_scale_used = 1.0;
+      double mc_scale_next = 1.0;
+
+      std::vector<SigmaBlock> diis_in;
+      std::vector<SigmaBlock> diis_out;
+      SigmaBlock prev_res;
+      SigmaBlock r_ema;
+      SigmaBlock g_ema;
+      SigmaBlock F_pool;
+      SigmaBlock G_pool;
+      SigmaBlock sig_pool_prev;
+      SigmaBlock sig_pr;
+    };
+
+    std::vector<ImpurityMixState> mix_states_;
+    std::vector<double> mc_step_scales_;
 
   };
 }

@@ -619,7 +619,8 @@ namespace DFT_plus_DMFT
 
     convergency = this->imp.scf_condition(
           this->flag_axis, this->pars.bands, 
-          this->pars.atom, this->pars.in );
+          this->pars.atom, this->pars.in,
+          charge_step, DMFT_step, &this->Umat );
 
     GLV::ofs_running << "Self-consistency of self-energy in charge step " 
               << charge_step 

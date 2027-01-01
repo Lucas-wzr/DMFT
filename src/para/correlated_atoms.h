@@ -87,7 +87,7 @@ namespace DFT_output
             const  int m_tot, T* colum)
   {
     if(symm==0){;}
-    else if(symm==1 && corr_L==2)//cubic symmetry, d orbital
+    else if(symm==1 && corr_L==2 && m_tot==5)//cubic symmetry, d orbital
     {
       //Real harmonics for l=2
       //m=-2(dxy); m=-1(dyz); m=0(dz^2); m=1(dxz); m=2(dx^2-y^2)
@@ -98,12 +98,12 @@ namespace DFT_output
         if(m==2 || m==4) colum[m]=eg;
         else colum[m]=t2g;
     }
-    else if(symm==2)//t2g only
+    else if(symm==2 && m_tot==3)//t2g only
     {
       T t2g = (colum[0]+colum[1]+colum[2])/3.0;
       for(int m=0; m<m_tot; m++) colum[m]=t2g;
     }
-    else if(symm==3)//eg only
+    else if(symm==3 && m_tot==2)//eg only
     {
       T eg = (colum[0]+colum[1])/2.0;
       for(int m=0; m<m_tot; m++) colum[m]=eg;
@@ -117,7 +117,7 @@ namespace DFT_output
             const  int m_tot, T* matrix)
   {
     if(symm==0){;}
-    else if(symm==1 && corr_L==2)//cubic symmetry, d orbital
+    else if(symm==1 && corr_L==2 && m_tot==5)//cubic symmetry, d orbital
     {
       T t2g = (matrix[0]+matrix[1*m_tot+1]+matrix[3*m_tot+3])/3.0;
       T eg = (matrix[2*m_tot+2]+matrix[4*m_tot+4])/2.0;
@@ -126,12 +126,12 @@ namespace DFT_output
         if(m==2 || m==4) matrix[m*m_tot+m]=eg;
         else matrix[m*m_tot+m]=t2g;
     }
-    else if(symm==2)//t2g only
+    else if(symm==2 && m_tot==3)//t2g only
     {
       T t2g = (matrix[0]+matrix[1*m_tot+1]+matrix[2*m_tot+2])/3.0;
       for(int m=0; m<m_tot; m++) matrix[m*m_tot+m]=t2g;
     }
-    else if(symm==3)//eg only
+    else if(symm==3 && m_tot==2)//eg only
     {
       T eg = (matrix[0*m_tot+0]+matrix[1*m_tot+1])/2.0;
       for(int m=0; m<m_tot; m++) matrix[m*m_tot+m]=eg;

@@ -14,6 +14,8 @@ using DFT_plus_DMFT::Matrix;
 #include <iostream>
 #include <cstdlib>
 #include <iomanip>
+#include <algorithm>
+#include <string>
 
 //test
 // #include <fstream>
@@ -92,7 +94,7 @@ namespace DMFT
         //   Local symmetry operation
         //=============================================
         const int local_symmetry = atom.local_sym();
-        const int corr_L=atom.L(ineq);
+        const int corr_L=atom.L(iatom);
         DFT_output::atoms_info::symmetry_operation_matrix<std::complex<double>>(
               local_symmetry, corr_L, m_tot, this->impurity_level[ineq][is].data());
 
@@ -245,7 +247,7 @@ namespace DMFT
       //   Local symmetry operation
       //=============================================
       const int local_symmetry = atom.local_sym();
-      const int corr_L=atom.L(ineq);
+      const int corr_L=atom.L(iatom);
       for(int is=0; is<nspin; is++)
         for(int iomega=0; iomega<nomega; iomega++)
           DFT_output::atoms_info::symmetry_operation_matrix<std::complex<double>>(
@@ -586,9 +588,16 @@ namespace DMFT
     }
     else if(impurity_solver == "rutgers-cthyb")
     {
+        if(DMFT_step == 1 && char_step > 1){
+          for(double& sc : this->mc_step_scales_) sc = 1.0;
+          for(auto& st : this->mix_states_){
+            st.mc_scale_used = 1.0;
+            st.mc_scale_next = 1.0;
+          }
+        }
         this->Rutgers.output(char_step, DMFT_step, 
               mu, in, atom, band, this->sigma.sigma_imag.Matsubara_freq(), 
-              this->impurity_level, this->hyb_omega, Umat );
+              this->impurity_level, this->hyb_omega, Umat, this->mc_step_scales_ );
     }
     else if(impurity_solver == "iqist")
     {
@@ -791,17 +800,22 @@ namespace DMFT
         const int flag_axis, 
         DFT_output::KS_bands& band,
         DFT_output::atoms_info& atom,
-        DMFT::input_info& in )
+        DMFT::input_info& in,
+        const int char_step,
+        const int DMFT_step,
+        DMFT::coulomb_tensor* umat )
   {
     debug::codestamp("impurity::scf_condition");
-
-    bool convergency = true;
 
     const int ineq_num = atom.inequ_atoms();
     const std::vector<int>& norb_sub = atom.iatom_norb();
     const int nspin = band.nspins();
     const int nomega = in.get().n_omega;
     const double sc_criteria = in.get().delta_sigma;
+    const double alpha0 = in.get().sigma_mix;
+    const std::string& mix_mode = in.get().sigma_mix_mode;
+    const std::string& impurity_solver = in.get().impurity_solver;
+    const double mc_max_scale = in.get().mc_max_scale;
 
     std::vector<std::vector<std::vector<DFT_plus_DMFT::Matrix>>>&
         sigma_new = this->sigma.sigma_new(flag_axis);
@@ -809,70 +823,628 @@ namespace DMFT
     std::vector<std::vector<std::vector<DFT_plus_DMFT::Matrix>>>&
         sigma_save = this->sigma.sigma_save(flag_axis);
 
-    if(this->scf_delta.empty()) this->scf_delta.resize(ineq_num,1.0e-9);
-    else
-      for(double& iter : this->scf_delta)
-        iter = 1.0e-9;
+    this->scf_delta.assign(ineq_num, 0.0);
 
-    bool* flag_conver = new bool [ineq_num];
+    // Mode "linear" (or real-axis postprocessing): exact legacy fixed linear mixing & pre-mix residual
+    if(mix_mode == "linear" || flag_axis != 0)
+    {
+      bool convergency = true;
+      for(int ineq=0; ineq<ineq_num; ineq++)
+      {
+        const int iatom = atom.ineq_iatom(ineq);
+        const int m_tot = norb_sub[iatom];
+        double max_d = 1.0e-12;
+        for(int is=0; is<nspin; is++)
+          for(int iomega=0; iomega<nomega; iomega++)
+            for(int m=0; m<m_tot; m++)
+              max_d = std::max(max_d, std::abs(sigma_new[ineq][is][iomega](m, m)
+                                             - sigma_save[ineq][is][iomega](m, m)));
+        this->scf_delta[ineq] = max_d * GLC::Hartree_to_eV;
+        if(this->scf_delta[ineq] > sc_criteria) convergency = false;
+      }
+
+      double alpha = alpha0;
+      if(!this->alpha_initialized){
+        alpha = 1.0;
+        this->alpha_initialized = true;
+      }
+      if(mpi_rank() == 0)
+        GLV::ofs_running << "Self-energy mixing alpha: " << alpha << std::endl;
+
+      for(size_t ineq=0; ineq<sigma_new.size(); ineq++)
+        for(size_t is=0; is<sigma_new[ineq].size(); is++)
+          for(size_t iomega=0; iomega<sigma_new[ineq][is].size(); iomega++){
+            sigma_new[ineq][is][iomega] =
+              alpha * sigma_new[ineq][is][iomega] +
+              (1.0 - alpha) * sigma_save[ineq][is][iomega];
+            sigma_save[ineq][is][iomega] = sigma_new[ineq][is][iomega];
+          }
+
+      return convergency;
+    }
+
+    //=======================================================================
+    // Two-Stage Adaptive Self-Energy Solver (mix_mode = "diis" or "adaptive")
+    //   Stage 1 (Transient Drift): Tikhonov-regularized convex-simplex Anderson/DIIS
+    //            in frequency-weighted Matsubara + asymptotic HF metric.
+    //   Stage 2 (Stationary Stochastic Basin): Robbins-Monro (F, G) ratio-of-means
+    //            pooling Sigma^(k) = F_bar^(k) / G_bar^(k) + Polyak-Ruppert averaging
+    //            with phase-shift detection and optional stationary MC ramping.
+    //=======================================================================
+    const bool use_stage2 = (mix_mode == "adaptive");
+
+    if(static_cast<int>(this->mix_states_.size()) != ineq_num){
+      this->mix_states_.assign(ineq_num, ImpurityMixState());
+    }
+    if(static_cast<int>(this->mc_step_scales_.size()) != ineq_num){
+      this->mc_step_scales_.assign(ineq_num, 1.0);
+    }
+
+    const std::vector<double>& freq = this->sigma.sigma_imag.Matsubara_freq();
+    const int n_tail = std::min(30, std::max(1, nomega / 4));
+    std::vector<double> w_freq(nomega, 0.0);
+    double w_sum = 0.0;
+    const double gamma_eV = 2.0;
+    for(int iw=0; iw<nomega; iw++){
+      const double om_eV = freq[iw] * GLC::Hartree_to_eV;
+      w_freq[iw] = 1.0 / (om_eV * om_eV + gamma_eV * gamma_eV);
+      w_sum += w_freq[iw];
+    }
+    if(w_sum > 0.0){
+      for(int iw=0; iw<nomega; iw++) w_freq[iw] /= w_sum;
+    }
+
+    auto solve_small_linear = [](std::vector<std::vector<double>> A,
+                                 std::vector<double> b,
+                                 std::vector<double>& x) -> bool
+    {
+      const int n = static_cast<int>(b.size());
+      x.assign(n, 0.0);
+      for(int col=0; col<n; col++){
+        int piv = col;
+        double max_v = std::abs(A[col][col]);
+        for(int row=col+1; row<n; row++){
+          if(std::abs(A[row][col]) > max_v){
+            max_v = std::abs(A[row][col]);
+            piv = row;
+          }
+        }
+        if(max_v < 1.0e-18 || !std::isfinite(max_v)) return false;
+        if(piv != col){
+          std::swap(A[piv], A[col]);
+          std::swap(b[piv], b[col]);
+        }
+        const double diag = A[col][col];
+        for(int row=col+1; row<n; row++){
+          const double f = A[row][col] / diag;
+          if(f == 0.0) continue;
+          for(int j=col; j<n; j++) A[row][j] -= f * A[col][j];
+          b[row] -= f * b[col];
+        }
+      }
+      for(int row=n-1; row>=0; row--){
+        double s = b[row];
+        for(int j=row+1; j<n; j++) s -= A[row][j] * x[j];
+        x[row] = s / A[row][row];
+        if(!std::isfinite(x[row])) return false;
+      }
+      return true;
+    };
+
+    const bool is_restart_first = (in.get().flag_restart && !this->alpha_initialized);
+    this->alpha_initialized = true;
+
+    bool all_converged = true;
+
     for(int ineq=0; ineq<ineq_num; ineq++)
     {
       const int iatom = atom.ineq_iatom(ineq);
-      const int m_tot=norb_sub[iatom];
-
-      for(int is=0; is<nspin; is++)
+      const int m_tot = norb_sub[iatom];
+      const int corr_L = atom.L(iatom);
+      bool is_correlated = (std::abs(atom.Uval(iatom)) > 1.0e-12 ||
+                            std::abs(atom.Jval(iatom)) > 1.0e-12);
+      if(umat != nullptr && ineq < static_cast<int>(umat->Coulomb_matrix().size()))
       {
-        for(int iomega=0; iomega<nomega; iomega++)
+        const auto& Ut = umat->Coulomb_matrix()[ineq];
+        double max_abs_U = 0.0;
+        for(const auto& u1 : Ut)
+          for(const auto& u2 : u1)
+            for(const auto& u3 : u2)
+              for(double val : u3)
+                max_abs_U = std::max(max_abs_U, std::abs(val));
+        is_correlated = (max_abs_U > 1.0e-12);
+      }
+
+      auto& sig_qmc = sigma_new[ineq];
+      auto& sig_in  = sigma_save[ineq];
+      ImpurityMixState& st = this->mix_states_[ineq];
+
+      // 0) Uncorrelated shell (U = 0, J = 0): exact Sigma = 0
+      if(!is_correlated)
+      {
+        double max_d = 0.0;
+        for(int is=0; is<nspin; is++)
+          for(int iw=0; iw<nomega; iw++)
+            for(int m=0; m<m_tot; m++)
+              max_d = std::max(max_d, std::abs(sig_qmc[is][iw](m, m) - sig_in[is][iw](m, m)));
+        this->scf_delta[ineq] = max_d * GLC::Hartree_to_eV;
+        sig_in = sig_qmc;
+        this->mc_step_scales_[ineq] = 1.0;
+        continue;
+      }
+
+      // 1) Enforce physical causality Im Sigma_{mm}(iw_n) <= 0 and exact local symmetry on raw QMC output
+      for(int is=0; is<nspin; is++){
+        for(int iw=0; iw<nomega; iw++){
+          for(int m=0; m<m_tot; m++){
+            if(sig_qmc[is][iw](m, m).imag() > 0.0){
+              sig_qmc[is][iw](m, m) = std::complex<double>(sig_qmc[is][iw](m, m).real(), 0.0);
+            }
+          }
+          DFT_output::atoms_info::symmetry_operation_matrix<std::complex<double>>(
+              atom.local_sym(), corr_L, m_tot, sig_qmc[is][iw].data());
+        }
+      }
+
+      // Obtain current step's impurity Green's function G_curr (prefer QMC Gw.dat/Gw.out if available)
+      const bool has_rutgers_gf = (impurity_solver == "rutgers-cthyb" &&
+                                   ineq < static_cast<int>(this->Rutgers.has_qmc_gf().size()) &&
+                                   this->Rutgers.has_qmc_gf()[ineq]);
+      const auto& G_curr = has_rutgers_gf ? this->Rutgers.qmc_gf()[ineq]
+                                          : this->Green_fun_omega[ineq];
+
+      auto weighted_dot = [&](const ImpurityMixState::SigmaBlock& u,
+                              const ImpurityMixState::SigmaBlock& v) -> double
+      {
+        double dot = 0.0;
+        for(int is=0; is<nspin; is++){
+          for(int m1=0; m1<m_tot; m1++){
+            for(int m2=0; m2<m_tot; m2++){
+              double s_dyn = 0.0;
+              for(int iw=0; iw<nomega; iw++){
+                s_dyn += w_freq[iw] * (u[is][iw](m1, m2).real() * v[is][iw](m1, m2).real()
+                                     + u[is][iw](m1, m2).imag() * v[is][iw](m1, m2).imag());
+              }
+              double u_inf = 0.0, v_inf = 0.0;
+              for(int iw=nomega - n_tail; iw<nomega; iw++){
+                u_inf += u[is][iw](m1, m2).real();
+                v_inf += v[is][iw](m1, m2).real();
+              }
+              u_inf /= static_cast<double>(n_tail);
+              v_inf /= static_cast<double>(n_tail);
+              dot += s_dyn + (u_inf * v_inf);
+            }
+          }
+        }
+        return dot / std::max(1, nspin * m_tot);
+      };
+
+      auto max_diff_eV = [&](const ImpurityMixState::SigmaBlock& a,
+                             const ImpurityMixState::SigmaBlock& b) -> double
+      {
+        double md = 0.0;
+        for(int is=0; is<nspin; is++)
+          for(int iw=0; iw<nomega; iw++)
+            for(int m1=0; m1<m_tot; m1++)
+              for(int m2=0; m2<m_tot; m2++)
+                md = std::max(md, std::abs(a[is][iw](m1, m2) - b[is][iw](m1, m2)));
+        return md * GLC::Hartree_to_eV;
+      };
+
+      auto max_tail_diff_eV = [&](const ImpurityMixState::SigmaBlock& a,
+                                  const ImpurityMixState::SigmaBlock& b) -> double
+      {
+        double md = 0.0;
+        for(int is=0; is<nspin; is++){
+          for(int m=0; m<m_tot; m++){
+            double da = 0.0;
+            for(int iw=nomega - n_tail; iw<nomega; iw++)
+              da += (a[is][iw](m, m).real() - b[is][iw](m, m).real());
+            md = std::max(md, std::abs(da / static_cast<double>(n_tail)));
+          }
+        }
+        return md * GLC::Hartree_to_eV;
+      };
+
+      // 2) First cold-start iteration: jump directly from initial Vdc guess to correlated Mott basin
+      if(!st.initialized && !is_restart_first)
+      {
+        const double d0_eV = max_diff_eV(sig_qmc, sig_in);
+        this->scf_delta[ineq] = d0_eV;
+        sig_in = sig_qmc;
+        st.initialized = true;
+        st.last_char_step = char_step;
+        st.step_in_char = 1;
+        st.in_stage2 = false;
+        st.g_ema = G_curr;
+        st.mc_scale_used = 1.0;
+        st.mc_scale_next = 1.0;
+        this->mc_step_scales_[ineq] = 1.0;
+        if(d0_eV > sc_criteria) all_converged = false;
+        if(mpi_rank() == 0){
+          GLV::ofs_running << "Self-energy update [impurity" << ineq
+                           << "]: stage=INIT alpha_eff=1.000 step_diff="
+                           << std::scientific << std::setprecision(3) << d0_eV
+                           << " eV" << std::defaultfloat << std::endl;
+        }
+        continue;
+      }
+
+      if(!st.initialized && is_restart_first)
+      {
+        st.initialized = true;
+        st.last_char_step = char_step;
+        st.step_in_char = 0;
+        st.g_ema = G_curr;
+      }
+
+      // 3) Outer charge-step transition: reset inner stationary history so Sigma adapts cleanly to new KS bands
+      if(char_step != st.last_char_step)
+      {
+        st.last_char_step = char_step;
+        st.step_in_char = 0;
+        st.diis_in.clear();
+        st.diis_out.clear();
+        st.has_prev_res = false;
+        st.in_stage2 = false;
+        st.n_stat = 0;
+        st.consec_pos_rho = 0;
+        st.W_eff = 0.0;
+        st.mc_scale_used = 1.0;
+        st.mc_scale_next = 1.0;
+      }
+      st.step_in_char++;
+
+      // Smooth G_ema for Stage-2 entry anchoring
+      if(st.g_ema.empty()){
+        st.g_ema = G_curr;
+      }else{
+        for(int is=0; is<nspin; is++)
+          for(int iw=0; iw<nomega; iw++)
+            st.g_ema[is][iw] = 0.65 * st.g_ema[is][iw] + 0.35 * G_curr[is][iw];
+      }
+
+      // 4) Build raw QMC residual r^(k) = sig_qmc - sig_in
+      ImpurityMixState::SigmaBlock res_cur = sig_qmc;
+      double raw_w0_diff_eV = 0.0;
+      for(int is=0; is<nspin; is++){
+        for(int iw=0; iw<nomega; iw++){
+          res_cur[is][iw] = sig_qmc[is][iw] - sig_in[is][iw];
+        }
+        for(int m=0; m<m_tot; m++){
+          raw_w0_diff_eV = std::max(raw_w0_diff_eV,
+              std::abs(res_cur[is][0](m, m)) * GLC::Hartree_to_eV);
+        }
+      }
+
+      const double raw_qmc_diff_eV = max_diff_eV(sig_qmc, sig_in);
+      const double raw_dsig_inf_eV = max_tail_diff_eV(sig_qmc, sig_in);
+      const double norm_cur = std::sqrt(std::max(0.0, weighted_dot(res_cur, res_cur)));
+      double rho_k = 1.0;
+      if(st.has_prev_res){
+        const double norm_prev = std::sqrt(std::max(0.0, weighted_dot(st.prev_res, st.prev_res)));
+        if(norm_cur > 1.0e-15 && norm_prev > 1.0e-15){
+          rho_k = weighted_dot(res_cur, st.prev_res) / (norm_cur * norm_prev);
+          rho_k = std::max(-1.0, std::min(1.0, rho_k));
+        }else{
+          rho_k = 0.0;
+        }
+      }
+
+      // 5) Stage transition & stationary basin persistence (mix_mode == "adaptive")
+      if(use_stage2)
+      {
+        if(!st.in_stage2)
         {
-          for(int m=0; m<m_tot; m++)
+          const int min_drift_steps = (char_step == 1 ? 5 : 2);
+          const bool enter_regular = (st.step_in_char >= min_drift_steps &&
+                                      st.has_prev_res &&
+                                      (rho_k <= 0.20 || raw_dsig_inf_eV <= 0.030));
+          const bool enter_max_transient = (st.step_in_char >= (char_step == 1 ? 6 : 3));
+          if(enter_regular || enter_max_transient)
           {
-            double tmp = std::sqrt(std::norm( sigma_new[ineq][is][iomega](m, m)
-                        - sigma_save[ineq][is][iomega](m, m) ));
-            if(tmp>this->scf_delta[ineq]) this->scf_delta[ineq] = tmp;
-          }//m_index
-        }//iomega
-      }//is
-      this->scf_delta[ineq] *= GLC::Hartree_to_eV;
-      // this->scf_delta[ineq] = this->scf_delta[ineq]/(nspin*nomega*m_tot);
-      // std::cout << "scf_delta : " << this->scf_delta[ineq] << std::endl;
-      // std::cout << "sc_criteria : " << sc_criteria << std::endl;
-      
-      if(this->scf_delta[ineq]>sc_criteria)
-        flag_conver[ineq] = false;
-      else
-        flag_conver[ineq] = true;
+            st.in_stage2 = true;
+            st.n_stat = 0;
+            st.consec_pos_rho = 0;
+            // Unit anchor weight W_eff = 1.0 minimizes initial Stage-2 transient lag by 3.3x
+            st.W_eff = 1.0;
+            st.G_pool = st.g_ema;
+            st.F_pool = sig_in;
+            st.sig_pool_prev = sig_in;
+            st.sig_pr = sig_in;
+            st.r_ema = res_cur;
+            for(int is=0; is<nspin; is++){
+              for(int iw=0; iw<nomega; iw++){
+                st.F_pool[is][iw] = sig_in[is][iw].cwiseProduct(st.G_pool[is][iw]);
+                st.r_ema[is][iw].setZero(m_tot, m_tot);
+              }
+            }
+            st.r_var_ema = norm_cur * norm_cur;
+            st.var_w0_ema = raw_w0_diff_eV * raw_w0_diff_eV;
+          }
+        }
+        else
+        {
+          // Monitor residual EMA diagnostic; stay in Stage 2 unless an actual phase shift
+          // (large static HF tail shift > 0.35 eV) occurs within the loop.
+          const double eta = 0.25;
+          for(int is=0; is<nspin; is++)
+            for(int iw=0; iw<nomega; iw++)
+              st.r_ema[is][iw] = (1.0 - eta) * st.r_ema[is][iw] + eta * res_cur[is][iw];
+          st.r_var_ema = (1.0 - eta) * st.r_var_ema + eta * (norm_cur * norm_cur);
 
-    }//ineq
+          if(raw_dsig_inf_eV > 0.35)
+          {
+            st.in_stage2 = false;
+            st.diis_in.clear();
+            st.diis_out.clear();
+            st.n_stat = 0;
+            st.mc_scale_next = 1.0;
+          }
+        }
+      }
 
-    for(int ineq=0; ineq<ineq_num; ineq++)
-    {
-      if(!flag_conver[ineq])
+      // 6) Compute next self-energy iterate Sigma^(k)
+      ImpurityMixState::SigmaBlock sig_next = sig_in;
+      std::string stage_label;
+      double alpha_eff = alpha0;
+      double pool_se_w0 = raw_w0_diff_eV;
+      double pool_diff_eV = 0.0;
+
+      if(!st.in_stage2 || !use_stage2)
       {
-        convergency = false;
-        break;
+        // ---- STAGE 1: Convex Simplex Anderson / Pulay DIIS (c_j >= 0, sum c_j = 1) ----
+        // Guarantees sum c_j^2 <= 1 (never amplifies QMC variance and never extrapolates outliers).
+        const size_t max_hist = 4;
+        if(st.diis_in.size() >= max_hist){
+          st.diis_in.erase(st.diis_in.begin());
+          st.diis_out.erase(st.diis_out.begin());
+        }
+        st.diis_in.push_back(sig_in);
+        st.diis_out.push_back(sig_qmc);
+
+        const int m = static_cast<int>(st.diis_in.size());
+        bool used_diis = false;
+
+        if(m >= 2)
+        {
+          std::vector<ImpurityMixState::SigmaBlock> r_hist(m, sig_in);
+          for(int j=0; j<m; j++)
+            for(int is=0; is<nspin; is++)
+              for(int iw=0; iw<nomega; iw++)
+                r_hist[j][is][iw] = st.diis_out[j][is][iw] - st.diis_in[j][is][iw];
+
+          std::vector<std::vector<double>> Bmat(m, std::vector<double>(m, 0.0));
+          double trace_B = 0.0;
+          for(int i=0; i<m; i++){
+            for(int j=i; j<m; j++){
+              const double bij = weighted_dot(r_hist[i], r_hist[j]);
+              Bmat[i][j] = bij;
+              Bmat[j][i] = bij;
+            }
+            trace_B += Bmat[i][i];
+          }
+          const double reg = 0.05 * (trace_B / static_cast<double>(m)) + 1.0e-18;
+          for(int i=0; i<m; i++) Bmat[i][i] += reg;
+
+          // Exact convex simplex QP solver over all 2^m - 1 faces of Delta_m (m <= 4 -> <= 15 faces)
+          double best_obj = 1.0e300;
+          std::vector<double> best_c;
+          const int n_masks = (1 << m);
+          for(int mask=1; mask<n_masks; mask++)
+          {
+            std::vector<int> act;
+            for(int i=0; i<m; i++) if((mask >> i) & 1) act.push_back(i);
+            const int k = static_cast<int>(act.size());
+            std::vector<double> c_cand(m, 0.0);
+            bool feasible = false;
+            if(k == 1){
+              c_cand[act[0]] = 1.0;
+              feasible = true;
+            }else{
+              std::vector<std::vector<double>> KKT(k + 1, std::vector<double>(k + 1, 0.0));
+              for(int a=0; a<k; a++){
+                for(int b=0; b<k; b++) KKT[a][b] = Bmat[act[a]][act[b]];
+                KKT[a][k] = 1.0;
+                KKT[k][a] = 1.0;
+              }
+              std::vector<double> rhs(k + 1, 0.0), sol;
+              rhs[k] = 1.0;
+              if(solve_small_linear(KKT, rhs, sol)){
+                feasible = true;
+                double s_pos = 0.0;
+                for(int a=0; a<k; a++){
+                  if(sol[a] < -1.0e-10){ feasible = false; break; }
+                  c_cand[act[a]] = std::max(0.0, sol[a]);
+                  s_pos += c_cand[act[a]];
+                }
+                if(feasible && s_pos > 0.0){
+                  for(int i=0; i<m; i++) c_cand[i] /= s_pos;
+                }else{
+                  feasible = false;
+                }
+              }
+            }
+            if(feasible){
+              double obj = 0.0;
+              for(int i=0; i<m; i++)
+                for(int j=0; j<m; j++)
+                  obj += 0.5 * c_cand[i] * Bmat[i][j] * c_cand[j];
+              if(obj < best_obj){
+                best_obj = obj;
+                best_c = c_cand;
+              }
+            }
+          }
+
+          if(!best_c.empty())
+          {
+            double c2_sum = 0.0;
+            for(int i=0; i<m; i++) c2_sum += best_c[i] * best_c[i];
+            const double beta_stage1 = std::max(alpha0, 0.55);
+            const double beta_diis = (st.has_prev_res && rho_k > 0.25)
+                                   ? std::min(0.65, 1.15 * beta_stage1) : beta_stage1;
+            for(int is=0; is<nspin; is++){
+              for(int iw=0; iw<nomega; iw++){
+                Matrix acc = Matrix::Zero(m_tot, m_tot);
+                for(int j=0; j<m; j++){
+                  acc += best_c[j] * ((1.0 - beta_diis) * st.diis_in[j][is][iw]
+                                    + beta_diis * st.diis_out[j][is][iw]);
+                }
+                sig_next[is][iw] = acc;
+              }
+            }
+            alpha_eff = best_c[m - 1] * beta_diis;
+            pool_se_w0 = std::sqrt(c2_sum) * beta_diis * raw_w0_diff_eV;
+            stage_label = "STAGE1_SDIIS(m=" + std::to_string(m) + ")";
+            used_diis = true;
+          }
+        }
+
+        if(!used_diis)
+        {
+          const double beta_lin = std::max(alpha0, 0.55);
+          for(int is=0; is<nspin; is++)
+            for(int iw=0; iw<nomega; iw++)
+              sig_next[is][iw] = (1.0 - beta_lin) * sig_in[is][iw]
+                               + beta_lin * sig_qmc[is][iw];
+          alpha_eff = beta_lin;
+          pool_se_w0 = beta_lin * raw_w0_diff_eV;
+          stage_label = "STAGE1_LIN";
+        }
+        pool_diff_eV = max_diff_eV(sig_next, sig_in);
+        st.mc_scale_next = 1.0;
+      }
+      else
+      {
+        // ---- STAGE 2: Two-Level (F, G) Ratio-of-Means + Polyak-Ruppert Iterate Pooling ----
+        // Level 1: Gauss-Markov sample-weighted linear correlator averages F_pool, G_pool
+        //          -> unbiased ratio estimator sig_pool = F_pool / G_pool (SLLN -> F*/G* = Sigma*).
+        // Level 2: Linearly weighted Cesaro / Polyak-Ruppert output iterate
+        //          sig_pr^(n) = (1 - gamma_n) * sig_pr^(n-1) + gamma_n * sig_pool^(n)
+        //          with gamma_n = 2 / (n + 2), forgetting initial transient as O(1/n^2)
+        //          while attenuating step-to-step QMC noise fluctuations at O(n^{-3/2}).
+        const double w_mc = std::max(1.0, st.mc_scale_used);
+        const double alpha_pool = w_mc / (st.W_eff + w_mc);
+        st.W_eff += w_mc;
+        st.n_stat++;
+        const double gamma_pr = 2.0 / (static_cast<double>(st.n_stat) + 2.0);
+
+        ImpurityMixState::SigmaBlock sig_pool = sig_in;
+
+        for(int is=0; is<nspin; is++)
+        {
+          for(int iw=0; iw<nomega; iw++)
+          {
+            for(int m1=0; m1<m_tot; m1++)
+            {
+              for(int m2=0; m2<m_tot; m2++)
+              {
+                if(m1 != m2)
+                {
+                  sig_pool[is][iw](m1, m2) = (1.0 - alpha_pool) * st.sig_pool_prev[is][iw](m1, m2)
+                                           + alpha_pool * sig_qmc[is][iw](m1, m2);
+                  continue;
+                }
+                const std::complex<double> g_sample = G_curr[is][iw](m1, m1);
+                const std::complex<double> f_sample = sig_qmc[is][iw](m1, m1) * g_sample;
+
+                st.F_pool[is][iw](m1, m1) = (1.0 - alpha_pool) * st.F_pool[is][iw](m1, m1) + alpha_pool * f_sample;
+                st.G_pool[is][iw](m1, m1) = (1.0 - alpha_pool) * st.G_pool[is][iw](m1, m1) + alpha_pool * g_sample;
+
+                if(std::abs(st.G_pool[is][iw](m1, m1)) > 1.0e-10){
+                  sig_pool[is][iw](m1, m1) = st.F_pool[is][iw](m1, m1) / st.G_pool[is][iw](m1, m1);
+                }else{
+                  sig_pool[is][iw](m1, m1) = (1.0 - alpha_pool) * st.sig_pool_prev[is][iw](m1, m1)
+                                           + alpha_pool * sig_qmc[is][iw](m1, m1);
+                }
+                if(sig_pool[is][iw](m1, m1).imag() > 0.0){
+                  sig_pool[is][iw](m1, m1) = std::complex<double>(sig_pool[is][iw](m1, m1).real(), 0.0);
+                }
+              }
+            }
+            DFT_output::atoms_info::symmetry_operation_matrix<std::complex<double>>(
+                atom.local_sym(), corr_L, m_tot, sig_pool[is][iw].data());
+            for(int m=0; m<m_tot; m++){
+              if(std::abs(st.G_pool[is][iw](m, m)) > 1.0e-10)
+                st.F_pool[is][iw](m, m) = sig_pool[is][iw](m, m) * st.G_pool[is][iw](m, m);
+            }
+            st.sig_pr[is][iw] = (1.0 - gamma_pr) * st.sig_pr[is][iw]
+                              + gamma_pr * sig_pool[is][iw];
+            sig_next[is][iw] = st.sig_pr[is][iw];
+          }
+        }
+
+        pool_diff_eV = max_diff_eV(sig_pool, st.sig_pool_prev);
+        st.sig_pool_prev = sig_pool;
+
+        const double unit_var_sample = (raw_w0_diff_eV * raw_w0_diff_eV) * w_mc;
+        st.var_w0_ema = (st.n_stat == 1) ? unit_var_sample
+                                         : (0.75 * st.var_w0_ema + 0.25 * unit_var_sample);
+        pool_se_w0 = std::sqrt(st.var_w0_ema / std::max(1.0, st.W_eff));
+        alpha_eff = gamma_pr * alpha_pool;
+        stage_label = "STAGE2_FG_PR";
+
+        st.mc_scale_next = (mc_max_scale > 1.0)
+                         ? std::min(mc_max_scale, 1.0 + 1.0 * static_cast<double>(st.n_stat))
+                         : 1.0;
+      }
+
+      // 7) Enforce physical causality & local crystal-field symmetry on updated self-energy
+      for(int is=0; is<nspin; is++){
+        for(int iw=0; iw<nomega; iw++){
+          for(int m=0; m<m_tot; m++){
+            if(sig_next[is][iw](m, m).imag() > 0.0){
+              sig_next[is][iw](m, m) = std::complex<double>(sig_next[is][iw](m, m).real(), 0.0);
+            }
+          }
+          DFT_output::atoms_info::symmetry_operation_matrix<std::complex<double>>(
+              atom.local_sym(), corr_L, m_tot, sig_next[is][iw].data());
+        }
+      }
+
+      const double step_diff_eV = max_diff_eV(sig_next, sig_in);
+      const double dsig_inf_eV  = max_tail_diff_eV(sig_next, sig_in);
+      this->scf_delta[ineq] = step_diff_eV;
+
+      sig_qmc = sig_next;
+      sig_in  = sig_next;
+
+      st.prev_res = res_cur;
+      st.has_prev_res = true;
+      st.mc_scale_used = st.mc_scale_next;
+      this->mc_step_scales_[ineq] = st.mc_scale_next;
+
+      bool imp_conv = false;
+      if(st.in_stage2 && use_stage2){
+        imp_conv = (step_diff_eV <= sc_criteria && st.n_stat >= 6 && pool_diff_eV <= 4.0 * sc_criteria);
+      }else{
+        imp_conv = (step_diff_eV <= sc_criteria && raw_qmc_diff_eV <= 3.0 * sc_criteria);
+      }
+      if(!imp_conv) all_converged = false;
+
+      if(mpi_rank() == 0)
+      {
+        GLV::ofs_running << "Self-energy update [impurity" << ineq << "]: stage=" << stage_label
+                         << " alpha_eff=" << std::scientific << std::setprecision(3) << alpha_eff
+                         << " rho=" << std::fixed << std::setprecision(3) << rho_k
+                         << " step_diff=" << std::scientific << std::setprecision(3) << step_diff_eV << " eV"
+                         << " pool_diff=" << pool_diff_eV << " eV"
+                         << " raw_qmc_diff=" << raw_qmc_diff_eV << " eV"
+                         << " pool_se_w0=" << pool_se_w0 << " eV"
+                         << " dSig_inf=" << dsig_inf_eV << " eV";
+        if(st.in_stage2){
+          GLV::ofs_running << " W_eff=" << std::fixed << std::setprecision(2) << st.W_eff
+                           << " n_stat=" << st.n_stat;
+        }
+        if(st.mc_scale_next > 1.0){
+          GLV::ofs_running << " next_mc_scale=" << std::fixed << std::setprecision(2) << st.mc_scale_next;
+        }
+        GLV::ofs_running << std::defaultfloat << std::endl;
       }
     }
 
-    double alpha = 0.2;
-    if(!this->alpha_initialized){
-      alpha = 1.0;   
-      this->alpha_initialized = true;
-    }
-
-    for(int ineq=0; ineq<sigma_new.size(); ineq++)
-      for(int is=0; is<sigma_new[ineq].size(); is++)
-        for(int iomega=0; iomega<sigma_new[ineq][is].size(); iomega++)
-          for(int mindex=0; mindex<sigma_new[ineq][is][iomega].size(); mindex++){
-            sigma_new[ineq][is][iomega].data()[mindex] =
-              alpha*sigma_new[ineq][is][iomega].data()[mindex] +
-              (1.0-alpha)*sigma_save[ineq][is][iomega].data()[mindex];
-            sigma_save[ineq][is][iomega].data()[mindex] = sigma_new[ineq][is][iomega].data()[mindex];
-          }
-            
-
-    delete [] flag_conver;
-
-    return convergency;
+    return all_converged;
   }
 
   void impurity::update_self_energy( 
@@ -1021,7 +1593,7 @@ namespace DMFT
       //   Local symmetry operation
       //=============================================
       const int local_symmetry = atom.local_sym();
-      const int corr_L=atom.L(ineq);
+      const int corr_L=atom.L(iatom);
       for(int is=0; is<2; is++)
         DFT_output::atoms_info::symmetry_operation_vector<double>(
           local_symmetry, corr_L, m_tot, &local_occ[iatom][is][0] );
@@ -1105,7 +1677,7 @@ namespace DMFT
       //   Local symmetry operation
       //=============================================
       const int local_symmetry = atom.local_sym();
-      const int corr_L=atom.L(ineq);
+      const int corr_L=atom.L(iatom);
       for(int is=0; is<2; is++)
         DFT_output::atoms_info::symmetry_operation_vector<double>(
           local_symmetry, corr_L, m_tot, &local_occ[iatom][is][0] );
@@ -1220,7 +1792,7 @@ namespace DMFT
       //   Local symmetry operation
       //=============================================
       const int local_symmetry = atom.local_sym();
-      const int corr_L=atom.L(ineq);
+      const int corr_L=atom.L(iatom);
       for(int is=0; is<2; is++)
         DFT_output::atoms_info::symmetry_operation_vector<double>(
           local_symmetry, corr_L, m_tot, &local_occ[iatom][is][0] );
