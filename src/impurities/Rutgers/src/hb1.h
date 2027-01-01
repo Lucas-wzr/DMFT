@@ -1,6 +1,87 @@
 // @Copyright 2007-2017 Kristjan Haule
 // 
 
+inline vector<vector<int> > BuildDegenerateFlavorGroups(const ClusterData& cluster,
+                                                        const function2D<dcomplex>& Deltaw,
+                                                        double tol = 1.0e-7)
+{
+  const int n_unique = cluster.N_unique_fl;
+  vector<bool> eligible(n_unique, false);
+  vector<int> rep_fl(n_unique, -1);
+
+  for (int u = 0; u < n_unique; u++) {
+    map<int,double>::const_iterator it_id = cluster.Id.find(u);
+    if (it_id == cluster.Id.end() || fabs(it_id->second - 1.0) > 1.0e-12) continue;
+    if (cluster.fl_deg[u] != 1) continue;
+    int found_ifl = -1;
+    bool ok = true;
+    for (int ifl = 0; ifl < cluster.N_ifl; ifl++) {
+      for (size_t b = 0; b < cluster.bfl_index[ifl].size(); b++) {
+        if (cluster.bfl_index[ifl][b] == u) {
+          if (cluster.ifl_dim[ifl] != 1 || cluster.sign[ifl][b] != 1 || cluster.conjg[ifl][b] != 0) {
+            ok = false;
+          }
+          found_ifl = ifl;
+        }
+      }
+    }
+    if (ok && found_ifl >= 0) {
+      eligible[u] = true;
+      rep_fl[u] = cluster.fl_from_ifl(found_ifl, 0);
+    }
+  }
+
+  vector<double> u_diag_sum(cluster.N_flavors, 0.0);
+  vector<double> u_exch_sum(cluster.N_flavors, 0.0);
+  vector<double> u_abs_sum(cluster.N_flavors, 0.0);
+  vector<double> u_norm2(cluster.N_flavors, 0.0);
+  for (size_t idx = 0; idx < cluster.UC.size(); idx++) {
+    const Uentry& e = cluster.UC[idx];
+    if (e.a >= 0 && e.a < cluster.N_flavors) {
+      u_abs_sum[e.a] += fabs(e.u);
+      u_norm2[e.a] += e.u * e.u;
+      if (e.d == e.a && e.b == e.c) u_diag_sum[e.a] += e.u;
+      if (e.c == e.a && e.d == e.b) u_exch_sum[e.a] += e.u;
+    }
+  }
+
+  vector<bool> visited(n_unique, false);
+  vector<vector<int> > groups;
+  const int n_om = Deltaw.size_Nd();
+
+  for (int u = 0; u < n_unique; u++) {
+    if (!eligible[u] || visited[u]) continue;
+    vector<int> grp;
+    grp.push_back(u);
+    visited[u] = true;
+    const int fa = rep_fl[u];
+
+    for (int v = u + 1; v < n_unique; v++) {
+      if (!eligible[v] || visited[v]) continue;
+      const int fb = rep_fl[v];
+      if (fabs(cluster.epsk[u] - cluster.epsk[v]) > tol) continue;
+      if (fabs(u_diag_sum[fa] - u_diag_sum[fb]) > 1.0e-6 * (1.0 + fabs(u_diag_sum[fa]))) continue;
+      if (fabs(u_exch_sum[fa] - u_exch_sum[fb]) > 1.0e-6 * (1.0 + fabs(u_exch_sum[fa]))) continue;
+      if (fabs(u_abs_sum[fa] - u_abs_sum[fb]) > 1.0e-6 * (1.0 + fabs(u_abs_sum[fa]))) continue;
+      if (fabs(u_norm2[fa] - u_norm2[fb]) > 1.0e-6 * (1.0 + fabs(u_norm2[fa]))) continue;
+
+      double max_d = 0.0;
+      for (int im = 0; im < n_om; im++) {
+        double d = abs(Deltaw(u, im) - Deltaw(v, im));
+        if (d > max_d) {
+          max_d = d;
+          if (max_d > tol) break;
+        }
+      }
+      if (max_d <= tol) {
+        grp.push_back(v);
+        visited[v] = true;
+      }
+    }
+    if (grp.size() > 1) groups.push_back(grp);
+  }
+  return groups;
+}
 
 void ClusterData::Check(function1D<NState>& praStates)
 {
@@ -483,6 +564,24 @@ void ClusterData::HB1(double beta, double mu, const mesh1D& iom, const function2
     }
   }
   for (int ifl=0; ifl<N_unique_fl; ifl++) Gh[ifl] *= (1./fl_deg[ifl]);
+  {
+    vector<vector<int> > sym_groups = BuildDegenerateFlavorGroups(*this, Delta);
+    for (size_t ig=0; ig<sym_groups.size(); ig++){
+      const vector<int>& grp = sym_groups[ig];
+      for (int io=0; io<ioms.size(); io++){
+	dcomplex gh_avg(0.0, 0.0);
+	int n_valid = 0;
+	for (size_t k=0; k<grp.size(); k++){
+	  if (nonzerou[grp[k]]) { gh_avg += Gh[grp[k]][io]; n_valid++; }
+	}
+	if (n_valid > 1){
+	  gh_avg *= (1.0 / static_cast<double>(n_valid));
+	  for (size_t k=0; k<grp.size(); k++)
+	    if (nonzerou[grp[k]]) Gh[grp[k]][io] = gh_avg;
+	}
+      }
+    }
+  }
   //  clog<<endl;
   
   // Computes Hubbard I self-energy

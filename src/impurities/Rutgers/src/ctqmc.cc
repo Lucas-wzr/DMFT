@@ -3939,26 +3939,76 @@ int Rutgers_run()
     for (int i=0; i<Gd_deg.size(); i++) (*xout)<<Gd_deg[i]<<" ";
     (*xout)<<endl;
 
+    vector<vector<int> > sym_groups = BuildDegenerateFlavorGroups(cluster, Deltaw);
+    if (!sym_groups.empty()){
+      (*xout)<<"Symmetry-pooled degenerate bath groups before F/G ratio: ";
+      for (size_t ig=0; ig<sym_groups.size(); ig++){
+	(*xout)<<"[";
+	for (size_t k=0; k<sym_groups[ig].size(); k++){
+	  if (k>0) (*xout)<<",";
+	  (*xout)<<sym_groups[ig][k];
+	}
+	(*xout)<<"] ";
+      }
+      (*xout)<<endl;
+    }
+
     if (!common::Qsvd){
       // Renormalizing Green's function
       for (int fl=0; fl<cluster.N_unique_fl; fl++) Gd[fl] *= 1.0/Gd_deg[fl];
+      for (size_t ig=0; ig<sym_groups.size(); ig++){
+	const vector<int>& grp = sym_groups[ig];
+	for (int im=0; im<Gd.size_Nd(); im++){
+	  dcomplex g_avg(0.0, 0.0);
+	  for (size_t k=0; k<grp.size(); k++) g_avg += Gd(grp[k], im);
+	  g_avg *= (1.0 / grp.size());
+	  for (size_t k=0; k<grp.size(); k++) Gd(grp[k], im) = g_avg;
+	}
+      }
     
       if (common::QHB2){
 	for (int fl=0; fl<cluster.N_unique_fl; fl++) Fd[fl] *= 1.0/Gd_deg[fl];
+	for (size_t ig=0; ig<sym_groups.size(); ig++){
+	  const vector<int>& grp = sym_groups[ig];
+	  for (int im=0; im<Fd.size_Nd(); im++){
+	    dcomplex f_avg(0.0, 0.0);
+	    for (size_t k=0; k<grp.size(); k++) f_avg += Fd(grp[k], im);
+	    f_avg *= (1.0 / grp.size());
+	    for (size_t k=0; k<grp.size(); k++) Fd(grp[k], im) = f_avg;
+	  }
+	}
 	Sd.resize(cluster.N_unique_fl,ctqmc.ioms().size());
       }
     }else{
       Gd.resize(cluster.N_unique_fl, iom_large.size());
       vector<spline1D<double> > gf(cluster.N_unique_fl);
+      for (int fl=0; fl<cluster.N_unique_fl; fl++) Gd_[fl] *= 1.0/Gd_deg[fl];
+      for (size_t ig=0; ig<sym_groups.size(); ig++){
+	const vector<int>& grp = sym_groups[ig];
+	for (int l=0; l<svd.lmax; l++){
+	  double g_avg = 0.0;
+	  for (size_t k=0; k<grp.size(); k++) g_avg += Gd_(grp[k], l);
+	  g_avg /= static_cast<double>(grp.size());
+	  for (size_t k=0; k<grp.size(); k++) Gd_(grp[k], l) = g_avg;
+	}
+      }
       for (int fl=0; fl<cluster.N_unique_fl; fl++){
-	Gd_[fl] *= 1.0/Gd_deg[fl];
 	svd.CreateSplineFromCoeff(gf[fl], Gd_[fl]);
 	svd.MatsubaraFrequency(Gd[fl], gf[fl], iom_large.size());
       }
       if (common::QHB2){
 	Fd.resize(cluster.N_unique_fl, iom_large.size());
+	for (int fl=0; fl<cluster.N_unique_fl; fl++) Ft[fl] *= 1.0/Gd_deg[fl];
+	for (size_t ig=0; ig<sym_groups.size(); ig++){
+	  const vector<int>& grp = sym_groups[ig];
+	  for (int l=0; l<svd.lmax; l++){
+	    double f_avg = 0.0;
+	    for (size_t k=0; k<grp.size(); k++) f_avg += Ft(grp[k], l);
+	    f_avg /= static_cast<double>(grp.size());
+	    for (size_t k=0; k<grp.size(); k++) Ft(grp[k], l) = f_avg;
+	  }
+	}
 	for (int fl=0; fl<cluster.N_unique_fl; fl++){
-	  Ft[fl] *= 1.0/Gd_deg[fl];
 	  spline1D<double> fh;
 	  svd.CreateSplineFromCoeff(fh, Ft[fl]);
 	  svd.MatsubaraFrequency(Fd[fl], fh, iom_large.size());
@@ -4006,7 +4056,7 @@ int Rutgers_run()
       }
       {
 	ofstream ou("Gw.dat");
-	ou.precision(13);
+	ou.precision(16);
 	for (int im=0; im<iom_large.size(); im++){
 	  //double iom = (2*im+1)*M_PI/common::beta;
 	  ou<<iom_large[im]<<" ";

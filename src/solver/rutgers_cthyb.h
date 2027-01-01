@@ -19,6 +19,7 @@
 
 #include <vector>
 #include <complex>
+#include <string>
 
 namespace DMFT
 {
@@ -46,9 +47,11 @@ namespace DMFT
           DFT_output::atoms_info& atom, DFT_output::KS_bands& band, const std::vector<double>& freq,
           std::vector<std::vector<DFT_plus_DMFT::Matrix>>& Eimp,
           std::vector<std::vector<std::vector<DFT_plus_DMFT::Matrix>>>& hyb_omega,
-          DMFT::coulomb_tensor& Umat );
+          DMFT::coulomb_tensor& Umat,
+          const std::vector<double>& mc_scales = std::vector<double>() );
 
-    void write_params(DMFT::input_info& in, const std::string file, const double mu);
+    void write_params(DMFT::input_info& in, const std::string file, const double mu,
+                      int seed = -1, double mc_scale = 1.0, bool warm_started = false);
     void write_delta_omega(DMFT::input_info& in, const std::string file,
           const int nspin, const int nomega, 
           const int m_tot, const std::vector<double>& freq,
@@ -65,12 +68,20 @@ namespace DMFT
     std::vector<std::vector<std::vector<DFT_plus_DMFT::Matrix>>>&
         hybridization_func_tau(){return hyb_tau;}
 
+    const std::vector<bool>& has_qmc_gf() const { return qmc_gf_valid; }
+    const std::vector<std::vector<std::vector<DFT_plus_DMFT::Matrix>>>&
+        qmc_gf() const { return qmc_gf_omega; }
+
     private:
-    //hopping_term[ineq][is][m_index]
+    //hopping_term[ineq][is](m1, m2)
     std::vector<std::vector<DFT_plus_DMFT::Matrix>> hopping_matrix;
 
-    //hyb_tau[ineq][is][i_tau][m_index];
+    //hyb_tau[ineq][is][i_tau](m1, m2)
     std::vector<std::vector<std::vector<DFT_plus_DMFT::Matrix>>> hyb_tau;
 
+    //qmc_gf_omega[ineq][is][iomega](m1, m2) in Hartree^-1
+    std::vector<std::vector<std::vector<DFT_plus_DMFT::Matrix>>> qmc_gf_omega;
+    std::vector<bool> qmc_gf_valid;
+    std::vector<int> last_nom_used;
   };
 }
