@@ -46,6 +46,14 @@ namespace DMFT
     params.delta_rho = 1.0e-3;
     params.mixing_step = 8;
     params.charge_mix_param = 0.05;
+    params.sigma_mix = 0.2;
+    params.sigma_mix_mode = "adaptive";
+    params.mc_max_scale = 1.0;
+    params.rutgers_seed_base = -1;
+    params.rutgers_aom = 5;
+    params.rutgers_global_flip = 5000;
+    params.rutgers_svd_lmax = 22;
+    params.rutgers_svd_l = 10.0;
     params.projector = "default";
     params.cwf_ep0 = -5.0;
     params.cwf_ep1 = 5.0;
@@ -191,6 +199,17 @@ namespace DMFT
     real("delta_rho", params.delta_rho);
     integer("mixing_step", params.mixing_step);
     real("charge_mix_param", params.charge_mix_param);
+    real("sigma_mix", params.sigma_mix);
+    string_option("sigma_mix_mode", params.sigma_mix_mode,
+                  {{"linear", "linear"}, {"0", "linear"},
+                   {"diis", "diis"}, {"1", "diis"},
+                   {"adaptive", "adaptive"}, {"2", "adaptive"}});
+    real("mc_max_scale", params.mc_max_scale);
+    integer("rutgers_seed_base", params.rutgers_seed_base);
+    integer("rutgers_aom", params.rutgers_aom);
+    integer("rutgers_global_flip", params.rutgers_global_flip);
+    integer("rutgers_svd_lmax", params.rutgers_svd_lmax);
+    real("rutgers_svd_l", params.rutgers_svd_l);
     if(supplied("mc_step", 1)) params.mc_step = integer_value("mc_step", input_entries.at("mc_step")[0]);
     // ComCTQMC 的采样与启动参数：任何求解器下都接受这些关键词，取值只在 comctqmc 时生效。
     integer("comctqmc_nproc", params.comctqmc_nproc);
@@ -235,10 +254,11 @@ namespace DMFT
     // 第 1 类：读取条件必填参数，不补默认值；必填条件在步骤 4 检查。
     real("nf", params.nf);
 
-    // 第 4 类：先读取用户覆盖值；未填写的项在步骤 3 自动补齐。
+    // 第 4 类：先读取用户覆盖值；未填写的项在步骤 3（或步骤 5 网格派生后）自动补齐。
     string_option("projection_weight", params.projection_weight, {{"none", "none"}, {"cwf", "cwf"}});
     integer("dmft_step_first", params.dmft_step_first);
     window("dos_window", params.dos_window);
+    integer("rutgers_nom", params.rutgers_nom);
 
     // 第 3 类没有独立输入关键词，统一在步骤 5 计算。
 
@@ -277,6 +297,33 @@ namespace DMFT
       fail("projection_weight", "CWF requires cwf_ep0 < cwf_ep1 and cwf_t > 0 (eV)");
     if(!(params.projection_min_weight > 0.0 && params.projection_min_weight <= 1.0))
       fail("projection_min_weight", "must be in (0,1]");
+    if(!(params.sigma_mix > 0.0 && params.sigma_mix <= 1.0))
+      fail("sigma_mix", "must be in (0,1]");
+    if(!(params.mc_max_scale >= 1.0))
+      fail("mc_max_scale", "must be >= 1.0");
+    if(params.mc_step <= 0)
+      fail("mc_step", "must be positive");
+    if(params.warmup < 0)
+      fail("warmup", "must be non-negative");
+    if(params.rutgers_seed_base < -1)
+      fail("rutgers_seed_base", "must be -1 or a non-negative integer");
+    if(params.rutgers_aom < 1)
+      fail("rutgers_aom", "must be >= 1");
+    if(params.rutgers_global_flip < 1)
+      fail("rutgers_global_flip", "must be >= 1");
+    if(params.rutgers_svd_lmax < 0)
+      fail("rutgers_svd_lmax", "must be >= 0");
+    if(!(params.rutgers_svd_l > 0.0))
+      fail("rutgers_svd_l", "must be positive");
+    if(input_entries.count("rutgers_nom") && params.rutgers_nom < 1)
+      fail("rutgers_nom", "must be >= 1");
+    if(params.impurity_solver != "rutgers-cthyb") {
+      for(const auto& rkey : {"rutgers_seed_base", "rutgers_nom", "rutgers_aom",
+                              "rutgers_global_flip", "rutgers_svd_lmax", "rutgers_svd_l"}) {
+        if(input_entries.count(rkey))
+          GLV::ofs_running << "Warning: " << rkey << " is ignored when impurity_solver != rutgers-cthyb" << std::endl;
+      }
+    }
     if(params.interaction_type != "density_density" &&
        params.impurity_solver != "rutgers-cthyb" && params.impurity_solver != "comctqmc")
       fail("interaction_type", "general interactions require rutgers-cthyb or comctqmc");
@@ -300,6 +347,17 @@ namespace DMFT
     if(params.n_tau % 2 == 1) ++params.n_tau;  // n_tau+1 为奇数，满足 Simpson 积分的网格约定。
     if(params.n_omega % 2 == 1) ++params.n_omega;
     params.flag_restart = params.start_charge_step > 1 || params.start_DMFT_step > 1;
+    params.warmup_explicit = input_entries.count("warmup") > 0;
+    const double beta_eV = params.beta / GLC::Hartree_to_eV;
+    if(!input_entries.count("rutgers_nom")) {
+      const double auto_nom_d = std::round(6.0 * beta_eV);
+      const int auto_nom = (auto_nom_d >= static_cast<double>(params.n_omega))
+                         ? params.n_omega
+                         : std::max(48, static_cast<int>(auto_nom_d));
+      params.rutgers_nom = std::min(params.n_omega, auto_nom);
+    } else {
+      params.rutgers_nom = std::min(params.n_omega, params.rutgers_nom);
+    }
 
     // 步骤 6：统一输出最终参数。保持原有关键词和值，原始 DMFT.in 不被覆盖。
     // 依赖 DFT 输出的量仍由后续初始化计算；运行步数仍由求解模块维护。
@@ -324,7 +382,21 @@ namespace DMFT
       << "delta_rho  " << params.delta_rho << '\n'
       << "mixing_step  " << params.mixing_step << '\n'
       << "charge_mix_param  " << params.charge_mix_param << '\n'
+      << "sigma_mix  " << params.sigma_mix << '\n'
+      << "sigma_mix_mode  " << params.sigma_mix_mode << '\n'
+      << "mc_max_scale  " << params.mc_max_scale << '\n'
       << "mc_step  " << params.mc_step << '\n';
+    if(params.impurity_solver == "rutgers-cthyb") {
+      if(params.warmup_explicit) GLV::ofs_running << "warmup  " << params.warmup << '\n';
+      GLV::ofs_running
+        << "rutgers_nom  " << params.rutgers_nom << '\n'
+        << "rutgers_aom  " << params.rutgers_aom << '\n'
+        << "rutgers_global_flip  " << params.rutgers_global_flip << '\n'
+        << "rutgers_svd_lmax  " << params.rutgers_svd_lmax << '\n'
+        << "rutgers_svd_l  " << params.rutgers_svd_l << '\n';
+      if(params.rutgers_seed_base >= 0)
+        GLV::ofs_running << "rutgers_seed_base  " << params.rutgers_seed_base << '\n';
+    }
     if(params.impurity_solver == "comctqmc") GLV::ofs_running
       << "comctqmc_nproc  " << params.comctqmc_nproc << '\n'
       << "warmup  " << params.warmup << '\n'

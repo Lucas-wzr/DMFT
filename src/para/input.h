@@ -34,6 +34,14 @@ namespace DMFT
     double hyf_dc_shift_d = 0.0;    //extra shell-resolved DC shift for d shells in jacob_dp; input unit: eV
     double hyf_dc_shift_p = 0.0;    //extra shell-resolved DC shift for p shells in jacob_dp; input unit: eV
     double charge_mix_param = 0.05; //The charge density mixing parameter; default:0.05
+    double sigma_mix = 0.2;         //Self-energy mixing weight in (0,1]; default:0.2
+    std::string sigma_mix_mode = "adaptive"; //Self-energy update scheme: linear, diis, adaptive; default:adaptive
+    double mc_max_scale = 1.0;      //Max MC step multiplier in stationary Stage 2 (>=1.0); default:1.0
+    int rutgers_seed_base = -1;     //Deterministic base seed for Rutgers CT-HYB (-1: disabled); default:-1
+    int rutgers_aom = 5;            //Frequency points for HB1 high-frequency tail matching; default:5
+    int rutgers_global_flip = 5000; //MC steps between global spin-flip attempts in Rutgers CT-HYB; default:5000
+    int rutgers_svd_lmax = 22;      //SVD basis cutoff in Rutgers CT-HYB (0: disable SVD); default:22
+    double rutgers_svd_l = 10.0;    //SVD real-axis high-energy cutoff (eV) in Rutgers CT-HYB; default:10.0
     double delta_sigma = 0.1;       //The convergency criteria of self-energy (unit eV); default:0.1
     double delta_rho = 1.0e-3;      //The convergency criteria of the charge density; default: 1.0e-3
     std::string calculation = "scf";//scf, spectra; default:scf
@@ -58,11 +66,13 @@ namespace DMFT
     int n_tau = 0;                 //CTQMC imaginary-time segments: int(25 eV/(k_B*T))
     int n_omega = 0;               //Matsubara frequency points: int(100 eV/(PI*k_B*T))
     bool flag_restart = false;     //true if start_charge_step>1 or start_DMFT_step>1
+    bool warmup_explicit = false;  //true if warmup was explicitly supplied in DMFT.in
 
     // 第 4 类：可由用户覆盖的自动参数，未填写时根据其他参数补齐。
     std::string projection_weight = "none"; //none, cwf; default:none (or cwf when legacy projector=cwf is given)
     int dmft_step_first = 1;        //DMFT step limit under the first charge loop; default:max_dmft_step
     std::vector<double> dos_window = {-5.0, 5.0}; //dos_window: energy window for DOS
+    int rutgers_nom = 0;            //Matsubara points sampled before HB1 tail; auto: min(n_omega, max(48, round(6*beta_eV)))
 
     // 历史兼容成员：不参与上述有效参数分类，read() 忽略该输入。
     std::string dft_solver_exe;     //the executable of DFT solver

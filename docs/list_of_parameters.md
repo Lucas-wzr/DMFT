@@ -1,5 +1,5 @@
 ## List of all available parameters
-  [dft_solver](#dft_solver) | [calculation](#calculation) | [temperature](#temperature) | [magnetism](#magnetism) | [projection_window](#projection_window) | [DOS_window](#dos_window) | [impurity_solver](#impurity_solver) | [interaction_type](#interaction_type) | [max_charge_step](#max_charge_step) | [max_dmft_step](#max_dmft_step) | [max_dft_step](#max_dft_step) | [mc_step](#mc_step) | [charge_mix_param](#charge_mix_param) | [delta_sigma](#delta_sigma) | [delta_rho](#delta_rho) | [local_symmetry](#local_symmetry) | [restart](#restart) | [projector](#projector) | [projection_weight](#projection_weight) | [projection_min_weight](#projection_min_weight) | [cwf_ep0](#cwf_ep0) | [cwf_ep1](#cwf_ep1) | [cwf_t](#cwf_t)
+  [dft_solver](#dft_solver) | [calculation](#calculation) | [temperature](#temperature) | [magnetism](#magnetism) | [projection_window](#projection_window) | [DOS_window](#dos_window) | [impurity_solver](#impurity_solver) | [interaction_type](#interaction_type) | [max_charge_step](#max_charge_step) | [max_dmft_step](#max_dmft_step) | [max_dft_step](#max_dft_step) | [mc_step](#mc_step) | [charge_mix_param](#charge_mix_param) | [sigma_mix](#sigma_mix) | [sigma_mix_mode](#sigma_mix_mode) | [mc_max_scale](#mc_max_scale) | [rutgers_nom](#rutgers_nom) | [rutgers_aom](#rutgers_aom) | [rutgers_global_flip](#rutgers_global_flip) | [rutgers_svd_lmax](#rutgers_svd_lmax) | [rutgers_svd_l](#rutgers_svd_l) | [rutgers_seed_base](#rutgers_seed_base) | [delta_sigma](#delta_sigma) | [delta_rho](#delta_rho) | [local_symmetry](#local_symmetry) | [restart](#restart) | [projector](#projector) | [projection_weight](#projection_weight) | [projection_min_weight](#projection_min_weight) | [cwf_ep0](#cwf_ep0) | [cwf_ep1](#cwf_ep1) | [cwf_t](#cwf_t)
 
 [back to top](#list-of-all-available-parameters)
 
@@ -108,6 +108,72 @@
 - **Type**: Real
 - **Description**: Specify the mixing parameter for charge desity mixing in Pulay-DIIS method.  
 - **Default**: 0.05.
+
+[back to top](#list-of-all-available-parameters)
+
+### sigma_mix
+- **Type**: Real
+- **Description**: Mixing weight for self-energy updates in `(0, 1]`. Used directly as the damping step in `sigma_mix_mode linear`, and as a lower bound reference for transient relaxation in `diis` and `adaptive` modes.
+- **Default**: 0.2.
+
+[back to top](#list-of-all-available-parameters)
+
+### sigma_mix_mode
+- **Type**: String
+- **Description**: Select the self-energy convergence update algorithm.
+  - *adaptive*: two-stage scheme combining convex-simplex Anderson/DIIS during initial transient drift with two-level `(F, G)` ratio-of-means and Polyak-Ruppert iterate averaging in the stationary stochastic basin.
+  - *diis*: convex-simplex Anderson/DIIS only.
+  - *linear*: fixed-gain linear mixing with step size `sigma_mix`.
+- **Default**: adaptive.
+
+[back to top](#list-of-all-available-parameters)
+
+### mc_max_scale
+- **Type**: Real
+- **Description**: Maximum stationary-stage Monte Carlo step multiplier (`>= 1.0`) when `sigma_mix_mode adaptive` enters Stage 2. `1.0` keeps `mc_step` constant across iterations.
+- **Default**: 1.0.
+
+[back to top](#list-of-all-available-parameters)
+
+### rutgers_nom
+- **Type**: Integer
+- **Description**: Number of Matsubara frequency points directly sampled in `rutgers-cthyb` before splicing the analytical Hubbard-I (`HB1`) high-frequency tail. When omitted, automatically set to `min(n_omega, max(48, round(6.0 * beta_eV)))` (~38 eV).
+- **Default**: automatic (`min(n_omega, max(48, round(6.0 * beta_eV)))`).
+
+[back to top](#list-of-all-available-parameters)
+
+### rutgers_aom
+- **Type**: Integer
+- **Description**: Number of Matsubara frequency points below `rutgers_nom` averaged when matching the `HB1` high-frequency tail in `rutgers-cthyb`.
+- **Default**: 5.
+
+[back to top](#list-of-all-available-parameters)
+
+### rutgers_global_flip
+- **Type**: Integer
+- **Description**: Monte Carlo steps between global spin-flip attempts in `rutgers-cthyb`.
+- **Default**: 5000.
+
+[back to top](#list-of-all-available-parameters)
+
+### rutgers_svd_lmax
+- **Type**: Integer
+- **Description**: SVD basis truncation order in `rutgers-cthyb` (`0` disables SVD projection).
+- **Default**: 22.
+
+[back to top](#list-of-all-available-parameters)
+
+### rutgers_svd_l
+- **Type**: Real
+- **Description**: Real-axis high-energy cutoff (in eV) for the SVD kernel in `rutgers-cthyb`.
+- **Default**: 10.0.
+
+[back to top](#list-of-all-available-parameters)
+
+### rutgers_seed_base
+- **Type**: Integer
+- **Description**: Non-negative base random seed for deterministic rank- and step-strided seeding in `rutgers-cthyb` (`-1` leaves Rutgers' default seeding unchanged).
+- **Default**: -1.
 
 [back to top](#list-of-all-available-parameters)
 
