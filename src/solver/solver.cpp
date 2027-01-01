@@ -15,7 +15,7 @@
 #include <unistd.h>
 #include <stdio.h>
 
-extern "C" void aims_(int* mpi_comm, int* unit, bool* mpi_switch);
+extern "C" void aims_(MPI_Fint* mpi_comm, int* unit, int* mpi_switch);
 
 namespace DFT_plus_DMFT
 {
@@ -91,7 +91,7 @@ namespace DFT_plus_DMFT
 
       this->pars.bands.read();
 
-      if(abacus_charge && loop_count>1)
+      if(loop_count>1)
         this->space.KS_bands_window(2,pars.bands,pars.atom,pars.in);
 
       if(loop_count==1){
@@ -565,6 +565,7 @@ namespace DFT_plus_DMFT
     GLV::ofs_running << "\nStart updating charge density..." << std::endl;
 
     this->pars.bands.read();
+    this->space.KS_bands_window(2, pars.bands, pars.atom, pars.in);
 
     // this->Mu.evaluate_mu_bisection_imag_DFT(
     //         this->pars.bands, this->pars.atom, 
@@ -756,8 +757,8 @@ namespace DFT_plus_DMFT
       {
         #ifdef __FHIaims
           int unit = 6;
-          bool use_mpi = true;
-          int mpi_comm_global = MPI_COMM_WORLD;
+          int use_mpi = 1;
+          MPI_Fint mpi_comm_global = MPI_Comm_c2f(MPI_COMM_WORLD);
         
           aims_(&mpi_comm_global, &unit, &use_mpi);    //run FHI-aims
           

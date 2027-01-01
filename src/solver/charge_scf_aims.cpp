@@ -106,27 +106,27 @@ namespace DFT_plus_DMFT
                << std::setfill('0') << std::setw(6) 
                << mpi_rank() << ".out";
 
-    //partition table
-    if(this->partition_tab.empty()){
-      std::ifstream ifsp(part_file.str().c_str(), std::ios::in);
-      if (!ifsp){
-      	std::cerr << "Fail to oepn " << part_file.str().c_str() << std::endl;
-        std::exit(EXIT_FAILURE);
-      }
-      ifsp.seekg(0); //set the position at the beginning of the file
-
-      double value;
-      while(ifsp.good())
-      {
-        ifsp >> value;
-        if(ifsp.eof()) break;
-        this->partition_tab.push_back(value);
-        ifsp.ignore(150,'\n');
-
-        if(ifsp.eof()) break;   //Check whether end of file is reached 
-      }
-      ifsp.close();
+    auto stop = [](const char* why){
+      std::cerr << "[CSC grid] rank=" << mpi_rank() << " " << why << std::endl;
+      MPI_Abort(MPI_COMM_WORLD, 3);
+      std::abort();
+    };
+    // Validate rank-local grid weights before operating on density vectors.
+    std::ifstream weights(part_file.str());
+    if (!weights){
+      std::cerr << "Fail to open " << part_file.str() << std::endl;
+      MPI_Abort(MPI_COMM_WORLD, 3);
+      std::exit(EXIT_FAILURE);
     }
+    std::vector<double> current;
+    double w_val;
+    while(weights >> w_val){
+      if(!std::isfinite(w_val)) stop("nonfinite partition weight");
+      current.push_back(w_val);
+    }
+    if(!weights.eof() || current.empty()) stop("empty or invalid partition");
+    if(initial_charge) this->partition_tab = current;
+    if(this->partition_tab != current) stop("integration grid differs from the SCF reference");
 
     //charge density rho
     int nspin_tmp, ispin;
@@ -134,12 +134,13 @@ namespace DFT_plus_DMFT
     std::vector<std::vector<double>> rho_tmp;
     std::ifstream ifsr(rho_file.str().c_str(), std::ios::in);
     if (!ifsr){
-    	std::cerr << "Fail to oepn " << rho_file.str().c_str() << std::endl;
+    	std::cerr << "Fail to open " << rho_file.str().c_str() << std::endl;
+      MPI_Abort(MPI_COMM_WORLD, 3);
       std::exit(EXIT_FAILURE);
     }
     ifsr.seekg(0); //set the position at the beginning of the file
     
-    ifsr >> nspin_tmp;
+    if(!(ifsr >> nspin_tmp) || nspin_tmp < 1) stop("invalid spin dimension");
     ifsr.ignore(150,'\n');
     rho_tmp.resize(nspin_tmp);
 
@@ -147,13 +148,19 @@ namespace DFT_plus_DMFT
     {
       ifsr >> ispin;
       if(ifsr.eof()) break;
-      ifsr >> value_tmp;
+      if(!ifsr || ispin < 0 || ispin >= nspin_tmp || !(ifsr >> value_tmp) || !std::isfinite(value_tmp))
+        stop("bad density record");
       rho_tmp[ispin].push_back(value_tmp);
       ifsr.ignore(150,'\n');
 
       if(ifsr.eof()) break;   //Check whether end of file is reached 
     }
     ifsr.close();
+    for(int s=0; s<nspin_tmp; ++s)
+      if(rho_tmp[s].size() != current.size()) stop("density and grid lengths differ");
+    if(!initial_charge && (this->Opt_rho.empty() ||
+       this->Opt_rho.back()[0].size() != current.size())) stop("inconsistent Pulay history");
+    if(!mpi_rank()) GLV::ofs_running << "CSC grid matched, rank 0 points " << current.size() << std::endl;
 
     if(DMFT_charge){
       if(this->rho_out.empty()) this->rho_out = rho_tmp;

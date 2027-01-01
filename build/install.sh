@@ -48,6 +48,12 @@ fi
 
 ABACUS_lib_path=`grep "ABACUS_lib_path" install.vars | awk '{sub(/^[ \t]+/,"");print $3}'`
 
+if [ -d "${MKLROOT}/lib/intel64" ]; then
+  MKL_LIB_DIR="${MKLROOT}/lib/intel64"
+else
+  MKL_LIB_DIR="${MKLROOT}/lib"
+fi
+
 #========Starting compilation========
 cd ../
 root_dir=$(dirname $(readlink -f "$0"))
@@ -68,7 +74,7 @@ FC         = $MPI_FC
 FC_FLAGS   = -O3 -xHost -nogen-interface # -ipo -traceback -implicitnone -warn all -check bounds   
 #FC        = mpif90
 #FC_FLAGS  = -Wall -Wextra -pedantic -Wconversion -fbacktrace -fbounds-check -ffree-line-length-none
-LIB        =  -L\${MKLROOT}/lib/intel64 -lmkl_rt -lpthread -lm -ldl
+LIB        =  -L${MKL_LIB_DIR} -lmkl_rt -lpthread -lm -ldl
 
 VPATH=$root_dir/src/impurities/PACS
 
@@ -144,7 +150,7 @@ LFLAGS = \$(OMP)
 
 # External linear algebra library
 #-------------------------------------------------------------------------
-LIBS   = -L\${MKLROOT}/lib -lmkl_core -lmkl_sequential -lmkl_rt
+LIBS   = -L${MKL_LIB_DIR} -lmkl_core -lmkl_sequential -lmkl_rt
 
 VPATH=${root_dir}/src/impurities/iQIST/dependencies/Flink/src
 
@@ -212,7 +218,7 @@ LFLAGS = \$(OMP)
 
 # External linear algebra library
 #-------------------------------------------------------------------------
-LIBS   = -L\${MKLROOT}/lib -lmkl_core -lmkl_sequential -lmkl_rt
+LIBS   = -L${MKL_LIB_DIR} -lmkl_core -lmkl_sequential -lmkl_rt
 FLINK  = $root_dir/build/impurities/iQIST/dependencies/Flink
 
 VPATH=${root_dir}/src/impurities/iQIST/src/ct_hyb1
@@ -319,9 +325,9 @@ fi
 cd $root_dir/build
 
 cd impurities/Rutgers
-if [ ! -f librutgers.a ]
+cp -f $root_dir/src/impurities/Rutgers/src/* .
+if [ ! -f Makefile ]
 then 
-  cp $root_dir/src/impurities/Rutgers/src/* .
 
 cat > Makefile << EOF
 PC++ = $MPI_CXX
@@ -338,7 +344,7 @@ CFLAGS = \$(PFLAGS) \$(GSLINC) -D_TIME #-DAS -D_TIME #-fast -xAVX # -D_TIME #-D_
 FFLAGS = -O2  -free -no-prec-div -pc80 -qopenmp 
 
 GHEADERS = assert.h complex.h random.h sblas.h sfunction.h smesh.h sutil.h zeroin.h
-QHEADERS = common.h  inout.h intervals.h local.h matrixm.h mpi.h bcast.h number.h operators.h state.h stateim.h segment.h svdfunc.h tanmesh.h
+QHEADERS = common.h inout.h intervals.h local.h matrixm.h mpi.h bcast.h number.h operators.h state.h stateim.h segment.h svdfunc.h tanmesh.h hb1.h bathp.h
 
 ctqmc : ctqmc.o SMatrix1.o 
 	ar -rc librutgers.a ctqmc.o SMatrix1.o
@@ -369,19 +375,19 @@ clean :
 	\$(F77) \$(FFLAGS) -c \$<
 EOF
 
-  make all
-  if [ $? -ne 0 ]; then
-    echo "Errors in building Rutgers-CTHYB"
-    exit
-  fi
+EOF
+fi
+make -j2 all
+if [ $? -ne 0 ]; then
+  echo "Errors in building Rutgers-CTHYB"
+  exit 1
 fi
 cd $root_dir/build
 
 #====================================
 #    PART 4: DFT+DMFT
 #====================================
-# if [ ! -f ../bin/DFTDMFT ]
-if [ ! -f DFTDMFT ]
+if [ ! -f ../bin/DFTDMFT ]
 then
   if [ -z "$ABACUS_lib_path" ];then
     MACRO_ABACUS=
@@ -397,7 +403,7 @@ OPTIONS = -g -O3 -std=c++14
 LINK_OPTIONS = -g -O3
 MACRO = $MACRO_ABACUS
 INCLUDES = -I../thirdparty/eigen-3.4.0 -I\${MKLROOT}/include
-LIB_MKL = -L\${MKLROOT}/lib/intel64 -lmkl_intel_lp64 -lmkl_sequential -lmkl_core -lifport -lifcoremt
+LIB_MKL = -L${MKL_LIB_DIR} -lmkl_intel_lp64 -lmkl_sequential -lmkl_core -lifport -lifcoremt
 LIB_PACS = -L${root_dir}/build/impurities/PACS -l:libpacs.a
 LIB_iQIST = -L${root_dir}/build/impurities/iQIST/ct_hyb1 -l:libnarcissus.a \\
 -L${root_dir}/build/impurities/iQIST/dependencies/Flink -l:libflink.a
@@ -474,6 +480,12 @@ clean:
 	\${CPLUSPLUS_MPI} \${OPTIONS} \${INCLUDES} -c \${MACRO} \$< -o \$@
 EOF
   else #FHI-aims has been built
+  EXTRA_AIMS_LIBS=""
+  for opt_lib in mbd autoGR xcf03 xc; do
+    if ls "${FHIaims_lib_path}/lib/lib${opt_lib}."* >/dev/null 2>&1; then
+      EXTRA_AIMS_LIBS="${EXTRA_AIMS_LIBS} -l${opt_lib}"
+    fi
+  done
   cat > Makefile <<EOF
 CPLUSPLUS_MPI = $MPI_CXX
 LINKER = $MPI_FC -nofor-main -cxxlib
@@ -482,7 +494,7 @@ LINK_OPTIONS = -g -O3
 MACRO = -D__FHIaims $MACRO_ABACUS
 INCLUDES = -I../thirdparty/eigen-3.4.0 -I\${MKLROOT}/include -I${FHIaims_lib_path}/include
 
-LIB_MKL = -L\${MKLROOT}/lib/intel64 -lmkl_intel_lp64 -lmkl_sequential -lmkl_core -lmkl_blacs_intelmpi_lp64 \\
+LIB_MKL = -L${MKL_LIB_DIR} -lmkl_intel_lp64 -lmkl_sequential -lmkl_core -lmkl_blacs_intelmpi_lp64 \\
 -lmkl_scalapack_lp64 -lifport -lifcoremt
 
 LIB_PACS = -L${root_dir}/build/impurities/PACS -l:libpacs.a
@@ -492,7 +504,7 @@ LIB_iQIST = -L${root_dir}/build/impurities/iQIST/ct_hyb1 -l:libnarcissus.a \\
 LIB_RUTGERS = -L${root_dir}/build/impurities/Rutgers -l:librutgers.a \\
 -L${root_dir}/build/impurities/Rutgers/dependencies/gsl-2.6/lib -l:libgslcblas.a -l:libgsl.a
 
-LIB_aims = -L${FHIaims_lib_path}/lib -laims -lelsi -lelpa  -lOMM -lMatrixSwitch -lNTPoly -lfortjson
+LIB_aims = -L${FHIaims_lib_path}/lib -Wl,-rpath,${FHIaims_lib_path}/lib -Wl,-rpath-link,${FHIaims_lib_path}/lib -laims -lelsi -lelpa -lOMM -lMatrixSwitch -lNTPoly -lfortjson${EXTRA_AIMS_LIBS}
 
 LIBRARY = \$(LIB_MKL) \$(LIB_PACS) \$(LIB_iQIST) \$(LIB_RUTGERS) \$(LIB_aims)
 
@@ -564,6 +576,10 @@ clean:
 EOF
   fi
   make -j2
+  if [ $? -ne 0 ]; then
+    echo "Errors in building DFTDMFT"
+    exit 1
+  fi
 fi
 
 cd $root_dir/build
@@ -577,7 +593,7 @@ if [ ! -f ../../bin/maxent ]; then
 
 cat > Makefile << EOF
 FC         = $MPI_FC
-LIB        =  -L\${MKLROOT}/lib/intel64 -lmkl_rt -lpthread -lm -ldl
+LIB        =  -L${MKL_LIB_DIR} -lmkl_rt -lpthread -lm -ldl
 
 VPATH=../../src/maxent
 
