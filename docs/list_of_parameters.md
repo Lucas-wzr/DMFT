@@ -1,5 +1,5 @@
 ## List of all available parameters
-  [dft_solver](#dft_solver) | [calculation](#calculation) | [temperature](#temperature) | [magnetism](#magnetism) | [projection_window](#projection_window) | [DOS_window](#dos_window) | [impurity_solver](#impurity_solver) | [interaction_type](#interaction_type) | [max_charge_step](#max_charge_step) | [max_dmft_step](#max_dmft_step) | [max_dft_step](#max_dft_step) | [mc_step](#mc_step) | [charge_mix_param](#charge_mix_param) | [sigma_mix](#sigma_mix) | [sigma_mix_mode](#sigma_mix_mode) | [mc_max_scale](#mc_max_scale) | [rutgers_nom](#rutgers_nom) | [rutgers_aom](#rutgers_aom) | [rutgers_global_flip](#rutgers_global_flip) | [rutgers_svd_lmax](#rutgers_svd_lmax) | [rutgers_svd_l](#rutgers_svd_l) | [rutgers_seed_base](#rutgers_seed_base) | [delta_sigma](#delta_sigma) | [delta_rho](#delta_rho) | [local_symmetry](#local_symmetry) | [restart](#restart) | [projector](#projector) | [projection_weight](#projection_weight) | [projection_min_weight](#projection_min_weight) | [cwf_ep0](#cwf_ep0) | [cwf_ep1](#cwf_ep1) | [cwf_t](#cwf_t)
+  [dft_solver](#dft_solver) | [calculation](#calculation) | [temperature](#temperature) | [magnetism](#magnetism) | [projection_window](#projection_window) | [DOS_window](#dos_window) | [impurity_solver](#impurity_solver) | [interaction_type](#interaction_type) | [max_charge_step](#max_charge_step) | [max_dmft_step](#max_dmft_step) | [max_dft_step](#max_dft_step) | [mc_step](#mc_step) | [charge_mix_param](#charge_mix_param) | [sigma_mix](#sigma_mix) | [sigma_mix_mode](#sigma_mix_mode) | [mc_max_scale](#mc_max_scale) | [rutgers_nom](#rutgers_nom) | [rutgers_aom](#rutgers_aom) | [rutgers_global_flip](#rutgers_global_flip) | [rutgers_svd_lmax](#rutgers_svd_lmax) | [rutgers_svd_l](#rutgers_svd_l) | [rutgers_seed_base](#rutgers_seed_base) | [dft_xc](#dft_xc) | [hyf_dc_mode](#hyf_dc_mode) | [hyf_w_file](#hyf_w_file) | [delta_sigma](#delta_sigma) | [delta_rho](#delta_rho) | [local_symmetry](#local_symmetry) | [restart](#restart) | [projector](#projector) | [projection_weight](#projection_weight) | [projection_min_weight](#projection_min_weight) | [cwf_ep0](#cwf_ep0) | [cwf_ep1](#cwf_ep1) | [cwf_t](#cwf_t)
 
 [back to top](#list-of-all-available-parameters)
 
@@ -174,6 +174,31 @@
 - **Type**: Integer
 - **Description**: Non-negative base random seed for deterministic rank- and step-strided seeding in `rutgers-cthyb` (`-1` leaves Rutgers' default seeding unchanged).
 - **Default**: -1.
+
+[back to top](#list-of-all-available-parameters)
+
+### dft_xc
+- **Type**: String
+- **Description**: Exchange-correlation functional class used in the DFT reference (`hybrid` activates hybrid-functional double-counting corrections; any other value such as `pbe` uses standard semi-local DFT double counting).
+- **Default**: non-hybrid.
+
+[back to top](#list-of-all-available-parameters)
+
+### hyf_dc_mode
+- **Type**: String
+- **Description**: Hybrid-functional double-counting correction added on top of the `fll` or `nominal` base double counting when `dft_xc hybrid` is active.
+  - *jacob* (aliases *jacob2008*, *d1*): orbital-dependent Jacob (2008) hybrid correction `hyf_xc_alpha * (U_dc - J_dc) * (0.5 - n_{m,sigma})`.
+  - *jacob_dp* (alias *jacob-dp*): Jacob correction plus shell-resolved diagonal offsets `hyf_dc_shift_d` / `hyf_dc_shift_p`.
+  - *screened_w_diag* (aliases *w_diag*, *d2*): orbital-averaged short-range screened Fock exchange correction `alpha_W * (U_sr - J_sr) * (0.5 - Re n_{mm,sigma})` read from `hyf_w_file`.
+  - *screened_w_full* (aliases *w_full*, *screened_w*, *d3*, *d3diag*): full 4-index short-range screened Fock tensor contraction `K_{mp,sigma} = sum_{a,b} W_{mabp} n_{ab,sigma}` with the full `M x M` projected gKS occupation matrix, projected onto the diagonal impurity bath after local crystal-field symmetry.
+- **Default**: jacob.
+
+[back to top](#list-of-all-available-parameters)
+
+### hyf_w_file
+- **Type**: String
+- **Description**: File path (or base path) for the short-range screened Coulomb tensor (`W<M>v1` format, e.g. `W5v1` for *d* shells or `W7v1` for *f* shells) used by `hyf_dc_mode screened_w_diag` and `screened_w_full`. For multi-impurity systems, `<stem>_impurity<ineq><ext>` and `<stem>_site<iatom><ext>` are checked automatically before falling back to `hyf_w_file`.
+- **Default**: main_A.txt.
 
 [back to top](#list-of-all-available-parameters)
 

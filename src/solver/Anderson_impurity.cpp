@@ -1547,6 +1547,15 @@ namespace DMFT
 
     std::vector<std::vector<std::vector<double>>> local_occ_tmp = local_occ;
 
+    std::vector<std::vector<DFT_plus_DMFT::Matrix>>& local_occ_mat = atom.occ_mat_m();
+    local_occ_mat.resize(atom.total_atoms());
+    for(int ia=0; ia<atom.total_atoms(); ia++)
+    {
+      local_occ_mat[ia].resize(2);
+      for(int is=0; is<2; is++)
+        local_occ_mat[ia][is].setZero(sub_norb[ia], sub_norb[ia]);
+    }
+
     std::vector<std::vector<double>>& occ_num = atom.occ_num_ref();
     for(auto& iter1 : occ_num)
       for(auto& iter2 : iter1)
@@ -1560,6 +1569,7 @@ namespace DMFT
     {
       const int iatom = atom.ineq_iatom(ineq);
       const int m_tot = sub_norb[iatom];
+      std::vector<Matrix> occ_mat_tmp(nspin, Matrix::Zero(m_tot, m_tot));
 
       int ik_count=0;
       for(int ik=0; ik<nks; ik++)
@@ -1570,12 +1580,18 @@ namespace DMFT
         {
           const Matrix& projector = proj.proj_access(ik_count)[iatom][is];
       
+          for(int iband=0; iband<wbands[is]; iband++)
+          {
+            const double w_occ = dft_occ_num[is][ik][ wb2ib[is][iband] ]*fk[ik];
             for(int m=0; m<m_tot; m++)
-              for(int iband=0; iband<wbands[is]; iband++)
-                local_occ_tmp[iatom][is][m] += 
-                  ( std::conj(projector(iband, m))*
-                    dft_occ_num[is][ik][ wb2ib[is][iband] ]*fk[ik]*
-                    projector(iband, m) ).real();
+            {
+              local_occ_tmp[iatom][is][m] += 
+                ( std::conj(projector(iband, m))*w_occ*projector(iband, m) ).real();
+              for(int p=0; p<m_tot; p++)
+                occ_mat_tmp[is](m, p) +=
+                  std::conj(projector(iband, m))*w_occ*projector(iband, p);
+            }
+          }
         }//is
         ik_count++;
       }//ik
@@ -1584,19 +1600,37 @@ namespace DMFT
       for(int is=0; is<nspin; is++){
         MPI_Allreduce( &local_occ_tmp[iatom][is][0], 
                        &local_occ[iatom][is][0], m_tot, 
-                       MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD );                     
+                       MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD );
+        MPI_Allreduce( occ_mat_tmp[is].data(),
+                       local_occ_mat[iatom][is].data(), m_tot*m_tot,
+                       MPI_DOUBLE_COMPLEX, MPI_SUM, MPI_COMM_WORLD );
       }
 
-      if(nspin==1) local_occ[iatom][1] = local_occ[iatom][0];
+      if(nspin==1){
+        local_occ[iatom][1] = local_occ[iatom][0];
+        local_occ_mat[iatom][1] = local_occ_mat[iatom][0];
+      }
 
       //=============================================
       //   Local symmetry operation
       //=============================================
       const int local_symmetry = atom.local_sym();
       const int corr_L=atom.L(iatom);
+      const bool diag_sym_active =
+          (local_symmetry == 1 && corr_L == 2 && m_tot == 5) ||
+          (local_symmetry == 2 && m_tot == 3) ||
+          (local_symmetry == 3 && m_tot == 2);
       for(int is=0; is<2; is++)
+      {
         DFT_output::atoms_info::symmetry_operation_vector<double>(
           local_symmetry, corr_L, m_tot, &local_occ[iatom][is][0] );
+        if(diag_sym_active)
+        {
+          local_occ_mat[iatom][is].setZero(m_tot, m_tot);
+          for(int m=0; m<m_tot; m++)
+            local_occ_mat[iatom][is](m, m) = std::complex<double>(local_occ[iatom][is][m], 0.0);
+        }
+      }
       //=============================================
 
       for(int is=0; is<2; is++)
@@ -1612,8 +1646,11 @@ namespace DMFT
           if(mag == "afm" && atom.magnetic(iatom)*atom.magnetic(iatom1)==-1) symm=1;  //anti_symmetry;AFM
 
           for(int ispin=0; ispin<2; ispin++)
+          {
             for(int m=0; m<m_tot; m++)
               local_occ[iatom1][ispin][m] = local_occ[iatom][(ispin+symm)%2][m];
+            local_occ_mat[iatom1][ispin] = local_occ_mat[iatom][(ispin+symm)%2];
+          }
 
           for(int is=0; is<2; is++)
             for(int m=0; m<m_tot; m++)

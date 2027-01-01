@@ -1,5 +1,6 @@
 #pragma once
-#include "input.h" 
+#include "input.h"
+#include "../matrix_types.h"
 
 #include <string>
 #include <vector>
@@ -31,6 +32,8 @@ namespace DFT_output
     double Jval(const int iatom);
     double occ_num(const int iatom, const int ispin);
     std::vector<std::vector<std::vector<double>>>& occ_num_m(){return occ_number_m;}
+    std::vector<std::vector<DFT_plus_DMFT::Matrix>>& occ_mat_m(){return occ_matrix_m;}
+    const std::vector<std::vector<DFT_plus_DMFT::Matrix>>& occ_mat_m() const {return occ_matrix_m;}
     std::vector<std::vector<double>>& occ_num_ref(){return occ_number;}
     int ineq_iatom(const int ineq);
     int magnetic(const int iatom);
@@ -64,6 +67,7 @@ namespace DFT_output
 
     std::vector<std::vector<double>> occ_number;        //occ_number[iatom][spin up(0) or down(1)]
     std::vector<std::vector<std::vector<double>>> occ_number_m; //occ_number_m[iatom][is][m]
+    std::vector<std::vector<DFT_plus_DMFT::Matrix>> occ_matrix_m; //occ_matrix_m[iatom][is](m1, m2)
     std::vector<double> Hubbard_U;          //Parameter Hubbard U; unit:Hartree
     std::vector<double> Hund_J;             //Parameter Hund J; unit:Hartree
     std::vector<int> mag_moment;            //the direction of magnetic moment

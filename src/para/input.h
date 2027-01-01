@@ -30,9 +30,10 @@ namespace DMFT
     std::vector<double> projection_window = {-5.0, 5.0}; //projection_window: energy window for hybridization function
     bool hyb_func = false;          //Whether hybrid functional is used or not; default:false
     double hyf_xc_alpha = 1.0;      //The mixing factor in hybrid funtional; default:1.0;
-    int flag_hyf_dc_mode = 1;       //jacob:1; jacob_dp:2; default:1
+    int flag_hyf_dc_mode = 1;       //jacob:1; jacob_dp:2; screened_w_diag:3; screened_w_full:4; default:1
     double hyf_dc_shift_d = 0.0;    //extra shell-resolved DC shift for d shells in jacob_dp; input unit: eV
     double hyf_dc_shift_p = 0.0;    //extra shell-resolved DC shift for p shells in jacob_dp; input unit: eV
+    std::string hyf_w_file = "main_A.txt"; //short-range screened Coulomb tensor W file for screened_w_*; default:main_A.txt
     double charge_mix_param = 0.05; //The charge density mixing parameter; default:0.05
     double sigma_mix = 0.2;         //Self-energy mixing weight in (0,1]; default:0.2
     std::string sigma_mix_mode = "adaptive"; //Self-energy update scheme: linear, diis, adaptive; default:adaptive

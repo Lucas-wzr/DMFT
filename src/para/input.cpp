@@ -63,6 +63,7 @@ namespace DMFT
     params.hyf_xc_alpha = 1.0;
     params.flag_hyf_dc_mode = 1;
     params.hyf_dc_shift_d = params.hyf_dc_shift_p = 0.0;
+    params.hyf_w_file = "main_A.txt";
     params.start_charge_step = params.start_DMFT_step = params.last_charge_step = params.last_DMFT_step = 1;
     params.local_symmetry = 0;
 
@@ -240,9 +241,13 @@ namespace DMFT
     if(supplied("dft_xc", 1)) params.hyb_func = strtolower(input_entries.at("dft_xc")[0]) == "hybrid";
     real("hyf_xc_alpha", params.hyf_xc_alpha);
     option("hyf_dc_mode", params.flag_hyf_dc_mode,
-           {{"jacob", 1}, {"jacob2008", 1}, {"jacob_dp", 2}, {"jacob-dp", 2}});
+           {{"jacob", 1}, {"jacob2008", 1}, {"d1", 1},
+            {"jacob_dp", 2}, {"jacob-dp", 2},
+            {"screened_w_diag", 3}, {"screened-w-diag", 3}, {"w_diag", 3}, {"d2", 3},
+            {"screened_w_full", 4}, {"screened-w-full", 4}, {"w_full", 4}, {"screened_w", 4}, {"d3", 4}, {"d3diag", 4}});
     real("hyf_dc_shift_d", params.hyf_dc_shift_d);
     real("hyf_dc_shift_p", params.hyf_dc_shift_p);
+    text("hyf_w_file", params.hyf_w_file);
     if(supplied("restart", 4)) {
       int* steps[] = {&params.start_charge_step, &params.start_DMFT_step, &params.last_charge_step, &params.last_DMFT_step};
       for(int i = 0; i < 4; ++i) {
@@ -327,6 +332,16 @@ namespace DMFT
     if(params.interaction_type != "density_density" &&
        params.impurity_solver != "rutgers-cthyb" && params.impurity_solver != "comctqmc")
       fail("interaction_type", "general interactions require rutgers-cthyb or comctqmc");
+    if(params.flag_hyf_dc_mode == 3 || params.flag_hyf_dc_mode == 4) {
+      if(!params.hyb_func)
+        fail("hyf_dc_mode", "screened-W double counting requires dft_xc hybrid");
+      if(params.hyf_w_file.empty())
+        fail("hyf_w_file", "must not be empty");
+      if(input_entries.count("hyf_xc_alpha"))
+        GLV::ofs_running << "Warning: hyf_xc_alpha is ignored when hyf_dc_mode uses screened-W tensor (alpha is read from W tensor header)" << std::endl;
+    } else if(input_entries.count("hyf_w_file")) {
+      GLV::ofs_running << "Warning: hyf_w_file is ignored unless hyf_dc_mode is screened_w_diag or screened_w_full" << std::endl;
+    }
     if(params.impurity_solver == "comctqmc") {
       if(params.comctqmc_nproc < 0) fail("comctqmc_nproc", "must be non-negative");
       if(params.warmup < 0) fail("warmup", "must be non-negative");
@@ -412,11 +427,18 @@ namespace DMFT
       << "cwf_ep0  " << params.cwf_ep0 << " eV relative to E_F\n"
       << "cwf_ep1  " << params.cwf_ep1 << " eV relative to E_F\n"
       << "cwf_t  " << params.cwf_t << " eV\n";
+    const char* hyf_dc_mode_str = "jacob";
+    if(params.flag_hyf_dc_mode == 2) hyf_dc_mode_str = "jacob_dp";
+    else if(params.flag_hyf_dc_mode == 3) hyf_dc_mode_str = "screened_w_diag";
+    else if(params.flag_hyf_dc_mode == 4) hyf_dc_mode_str = "screened_w_full";
     GLV::ofs_running
       << "hyf_xc_alpha  " << params.hyf_xc_alpha << '\n'
-      << "hyf_dc_mode  " << (params.flag_hyf_dc_mode == 1 ? "jacob" : "jacob_dp") << '\n'
+      << "hyf_dc_mode  " << hyf_dc_mode_str << '\n'
       << "hyf_dc_shift_d  " << params.hyf_dc_shift_d << " eV\n"
-      << "hyf_dc_shift_p  " << params.hyf_dc_shift_p << " eV\n"
+      << "hyf_dc_shift_p  " << params.hyf_dc_shift_p << " eV\n";
+    if(params.flag_hyf_dc_mode == 3 || params.flag_hyf_dc_mode == 4)
+      GLV::ofs_running << "hyf_w_file  " << params.hyf_w_file << '\n';
+    GLV::ofs_running
       << "restart  " << params.start_charge_step << " " << params.start_DMFT_step << " "
       << params.last_charge_step << " " << params.last_DMFT_step << '\n'
       << "===============================================================\n" << std::endl;

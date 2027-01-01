@@ -443,7 +443,8 @@ Hilbert_space.o \\
 self_energy.o \\
 self_energy_imaginary_aixs.o \\
 self_energy_real_aixs.o \\
-double_counting.o \\
+double_counting.o \
+screened_w_dc.o \\
 coulomb_tensor.o \\
 Kanamori_parameterization.o \\
 Anderson_impurity.o \\
@@ -538,7 +539,8 @@ Hilbert_space.o \\
 self_energy.o \\
 self_energy_imaginary_aixs.o \\
 self_energy_real_aixs.o \\
-double_counting.o \\
+double_counting.o \
+screened_w_dc.o \\
 coulomb_tensor.o \\
 Kanamori_parameterization.o \\
 Anderson_impurity.o \\
